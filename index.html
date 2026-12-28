@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>클리닉 플로우 — 미용병원 시술 운영·병목 관제</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
+    <span>새 버전이 있습니다. PC는 새로고침, 모바일은 앱을 완전히 닫았다 열어 주세요.</span>
+    <button id="btn-apply-update" class="btn btn-sm btn-primary">지금 업데이트</button>
+  </div>
+
+  <!-- Floating Anesthesia Expiry & Call Alert Stack -->
+  <div id="alert-stack" class="alert-stack" aria-live="assertive"></div>
+
+  <!-- Global Top Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand-mark" aria-hidden="true">CF</div>
+      <div class="brand-meta">
+        <div class="brand-title">
+          <span>클리닉 플로우</span>
+          <span class="version-pill" id="app-version">v1.0.2</span>
+        </div>
+        <div class="brand-sub">체험판 · 실제 환자 정보 입력 금지 <span class="sim-clock" id="sim-clock">13:30</span></div>
+      </div>
+    </div>
+
+    <div class="header-center">
+      <div class="sim-controls" title="프로토타입 시뮬레이션 제어">
+        <label class="role-sim-label">
+          <span>시점</span>
+          <select id="role-switcher" class="select-compact">
+            <option value="원장">원장 (A 원장)</option>
+            <option value="상담실장">상담실장 (실장 1)</option>
+            <option value="코디팀">코디팀 (코디 1)</option>
+            <option value="간호팀">간호팀 (간호 1)</option>
+            <option value="관리팀">관리팀 (관리 1)</option>
+          </select>
+        </label>
+        <button id="btn-time-plus5" class="btn btn-ghost btn-xs" title="전체 대기·마취 타이머를 5분 앞당깁니다">+5분</button>
+        <button id="btn-trigger-expiry" class="btn btn-ghost btn-xs" title="마취 만료 알림 테스트">마취만료 테스트</button>
+      </div>
+
+      <div class="sound-bar" aria-label="호출 알림음 설정">
+        <button class="sound-chip" data-sound="desk" title="업무방 새 등록 알림음">업무방 <span class="sound-state">ON</span></button>
+        <button class="sound-chip" data-sound="anesthesia" title="마취 시간 만료 알림음">마취 <span class="sound-state">ON</span></button>
+        <button class="sound-chip" data-sound="call" title="원장님 시술 호출 알림음">콜 <span class="sound-state">ON</span></button>
+        <button class="sound-chip" data-sound="chat" title="직원 채팅 알림음">채팅 <span class="sound-state">ON</span></button>
+      </div>
+    </div>
+
+    <nav class="header-nav" aria-label="주요 메뉴">
+      <button class="nav-btn active" data-page="ops">업무 화면</button>
+      <button class="nav-btn" data-page="rooms">룸·베드</button>
+      <button class="nav-btn" data-page="records">시술 기록</button>
+      <button class="nav-btn nav-btn-accent" data-page="analytics">운영 분석</button>
+      <button class="nav-btn" data-page="leave">연차대장</button>
+      <button class="nav-btn" data-page="mypage">설정·마이</button>
+    </nav>
+  </header>
+
+  <!-- Unread Chat Notification Strip -->
+  <div id="unread-chat-bar" class="unread-chat-bar hidden">
+    <span id="unread-chat-text">전체방 채팅에 확인하지 않은 메시지가 있습니다.</span>
+    <button id="btn-jump-chat" class="link-btn">대화 보기</button>
+  </div>
+
+  <!-- Main Workspace Root -->
+  <main id="app-main" class="app-main"></main>
+
+  <!-- Generic Modal Host -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-dialog" class="modal-dialog"></div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

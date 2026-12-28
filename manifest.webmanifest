@@ -1,0 +1,10 @@
+{
+  "id": "/clinic-ops/",
+  "name": "클리닉 플로우 — 미용병원 시술·병목 관제",
+  "short_name": "클리닉플로우",
+  "start_url": "/clinic-ops/",
+  "scope": "/clinic-ops/",
+  "display": "standalone",
+  "background_color": "#F3F6F8",
+  "theme_color": "#0B8A80"
+}
