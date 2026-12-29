@@ -3,12 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="robots" content="noindex, nofollow" />
   <title>클리닉 플로우 — 미용병원 시술 운영·병목 관제</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=2.5.0" />
 </head>
 <body>
   <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
@@ -16,7 +15,13 @@
     <button id="btn-apply-update" class="btn btn-sm btn-primary">지금 업데이트</button>
   </div>
 
-  <!-- Floating Anesthesia Expiry & Call Alert Stack -->
+  <!-- Offline / Disconnected Top Guard Bar -->
+  <div id="offline-bar" class="offline-bar hidden" role="alert">
+    <span id="offline-bar-text">연결 끊김 — 오프라인 상태에서는 원장 콜·시술 시작·귀가·실적 저장이 잠깁니다.</span>
+    <button id="btn-toggle-offline-sim" class="btn btn-xs">온라인 복귀 (시뮬레이션)</button>
+  </div>
+
+  <!-- Floating Alert Stack -->
   <div id="alert-stack" class="alert-stack" aria-live="assertive"></div>
 
   <!-- Global Top Header -->
@@ -26,9 +31,9 @@
       <div class="brand-meta">
         <div class="brand-title">
           <span>클리닉 플로우</span>
-          <span class="version-pill" id="app-version">v1.0.5</span>
+          <span class="version-pill" id="app-version">v2.5.0</span>
         </div>
-        <div class="brand-sub">체험판 · 실제 환자 정보 입력 금지 <span class="sim-clock" id="sim-clock">13:30</span></div>
+        <div class="brand-sub">시술 운영 · 병목 관제 <span class="sim-clock" id="sim-clock">13:30</span></div>
       </div>
     </div>
 
@@ -37,34 +42,52 @@
         <label class="role-sim-label">
           <span>시점</span>
           <select id="role-switcher" class="select-compact">
-            <option value="원장">원장 (A 원장)</option>
-            <option value="상담실장">상담실장 (실장 1)</option>
-            <option value="코디팀">코디팀 (코디 1)</option>
-            <option value="간호팀">간호팀 (간호 1)</option>
-            <option value="관리팀">관리팀 (관리 1)</option>
+            <option value="doc-1">원장 (원장 A)</option>
+            <option value="doc-2">원장 (원장 B)</option>
+            <option value="admin">대표원장</option>
+            <option value="counselor">상담실장 (총괄 · 실장 1)</option>
+            <option value="coord">코디팀 (코디 1)</option>
+            <option value="nurse">간호팀 (간호 1)</option>
+            <option value="esthetic">관리팀 (관리 1)</option>
           </select>
         </label>
-        <button id="btn-time-plus5" class="btn btn-ghost btn-xs" title="전체 대기·마취 타이머를 5분 앞당깁니다">+5분</button>
-        <button id="btn-trigger-expiry" class="btn btn-ghost btn-xs" title="마취 만료 알림 테스트">마취만료 테스트</button>
+        <button id="btn-time-plus5" class="btn btn-ghost btn-xs" title="전체 타이머를 5분 앞당깁니다">+5분</button>
+        <button id="btn-trigger-expiry" class="btn btn-ghost btn-xs" title="마취 만료 알림 테스트">마취만료</button>
+        <button id="btn-sim-offline" class="btn btn-ghost btn-xs" title="통신 단선 시 버튼 잠금 테스트">오프라인</button>
       </div>
 
-      <div class="sound-bar" aria-label="호출 알림음 설정">
-        <button class="sound-chip" data-sound="desk" title="업무방 새 등록 알림음">업무방 <span class="sound-state">ON</span></button>
-        <button class="sound-chip" data-sound="anesthesia" title="마취 시간 만료 알림음">마취 <span class="sound-state">ON</span></button>
-        <button class="sound-chip" data-sound="call" title="원장님 시술 호출 알림음">콜 <span class="sound-state">ON</span></button>
-        <button class="sound-chip" data-sound="chat" title="직원 채팅 알림음">채팅 <span class="sound-state">ON</span></button>
+      <div class="sound-bar" aria-label="단계별 알림음 선택">
+        <span class="sound-bar-label">알림음</span>
+        <button class="sound-chip" data-sound="desk" title="업무방 알림음">업무방 <span class="sound-state">ON</span></button>
+        <button class="sound-chip" data-sound="prep" title="준비중·마취완료 알림음">준비중 <span class="sound-state">ON</span></button>
+        <button class="sound-chip" data-sound="waiting" title="시술대기 원장 콜 알림음">시술대기 <span class="sound-state">ON</span></button>
+        <button class="sound-chip" data-sound="in_progress" title="진행중 전환 알림음">진행중 <span class="sound-state">OFF</span></button>
+        <button class="sound-chip" data-sound="aftercare" title="후관리 인계 알림음">후관리 <span class="sound-state">ON</span></button>
+        <button class="sound-chip" data-sound="completed" title="완료 처리 알림음">완료 <span class="sound-state">OFF</span></button>
       </div>
     </div>
 
     <nav class="header-nav" aria-label="주요 메뉴">
       <button class="nav-btn active" data-page="ops">업무 화면</button>
-      <button class="nav-btn" data-page="rooms">룸·베드</button>
+      <button class="nav-btn" data-page="rooms">도면 · 매뉴얼</button>
       <button class="nav-btn" data-page="records">시술 기록</button>
       <button class="nav-btn nav-btn-accent" data-page="analytics">운영 분석</button>
-      <button class="nav-btn" data-page="leave">연차대장</button>
-      <button class="nav-btn" data-page="mypage">설정·마이</button>
+      <button class="nav-btn" data-page="leave">내 정보 · 근무</button>
+      <button class="nav-btn" data-page="mypage">설정·관리</button>
     </nav>
   </header>
+
+  <!-- Pending Prescription Persistent Banner (Layer above Briefing Overlay) -->
+  <div id="rx-alert-bar" class="rx-alert-bar hidden">
+    <span id="rx-alert-text"></span>
+    <button id="btn-jump-rx" class="btn btn-xs btn-danger">처방·차팅 바로 열기</button>
+  </div>
+
+  <!-- Pending Additional Consultation Banner for Counselors -->
+  <div id="consult-alert-bar" class="consult-alert-bar hidden">
+    <span id="consult-alert-text"></span>
+    <button id="btn-open-consult-queue" class="btn btn-xs btn-amber">추가상담 요청 확인</button>
+  </div>
 
   <!-- Unread Chat Notification Strip -->
   <div id="unread-chat-bar" class="unread-chat-bar hidden">
@@ -80,6 +103,6 @@
     <div id="modal-dialog" class="modal-dialog"></div>
   </div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=2.5.0"></script>
 </body>
 </html>
