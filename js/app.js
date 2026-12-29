@@ -7,11 +7,13 @@ import {
   getDoctorById,
   getStatusLabel,
   isDoctorOnLunch,
+  countNeedsCheck,
   loadState,
   parseTimeStr,
   parseVegasClipboardText,
   playSound,
   resetState,
+  resolveProcedure,
   saveState,
 } from './state.js';
 import { renderOpsView, renderPrecautionsSummary } from './ui-board.js';
@@ -360,6 +362,13 @@ document.addEventListener('click', (e) => {
       draft.procedures.splice(Number(el.dataset.idx), 1);
       render();
       break;
+    case 'resolve-proc': {
+      const proc = card
+        ? card.procedures.find((p) => p.uid === el.dataset.uid)
+        : draft.procedures.find((p) => p.uid === el.dataset.uid);
+      if (proc && resolveProcedure(proc, el.dataset.optId)) render();
+      break;
+    }
     case 'submit-card':
       submitCardForm();
       break;
@@ -421,7 +430,14 @@ document.addEventListener('click', (e) => {
       if (parsed.procedures.length) draft.procedures = parsed.procedures;
       closeModal();
       render();
-      pushToast({ title: 'VegaS 파싱 완료', body: `시술 ${parsed.procedures.length}건이 등록 폼에 자동 입력되었습니다.`, kind: 'info' });
+      const checkCount = countNeedsCheck(parsed.procedures);
+      pushToast({
+        title: checkCount ? `VegaS 입력 · 확인 필요 ${checkCount}건` : 'VegaS 파싱 완료',
+        body: checkCount
+          ? `시술 ${parsed.procedures.length}건 중 ${checkCount}건은 옵션을 직접 골라 주세요. 고르기 전에는 포인트에 넣지 않습니다.`
+          : `시술 ${parsed.procedures.length}건이 등록 폼에 자동 입력되었습니다.`,
+        kind: checkCount ? 'danger' : 'info',
+      });
       break;
     }
     case 'select-stage':

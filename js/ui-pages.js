@@ -5,6 +5,7 @@ import {
   getAnesthesiaStatus,
   getCallDelayMin,
   getCardPartType,
+  countNeedsCheck,
   getCardPoints,
   getCardWaterfall,
   getDoctorById,
@@ -108,6 +109,7 @@ export function renderRecordsView(state) {
       .reduce((s, c) => s + getCardPoints(c), 0);
     return { name: d.name, points: Math.round(sum * 100) / 100 };
   });
+  const uncheckedCount = completed.reduce((s, c) => s + countNeedsCheck(c.procedures), 0);
   const unassignedPts = Math.round(
     completed.filter((c) => !c.assignedDoctorId).reduce((s, c) => s + getCardPoints(c), 0) * 100
   ) / 100;
@@ -135,6 +137,7 @@ export function renderRecordsView(state) {
             )
             .join('')}
           <span class="badge badge-slate num" style="font-size:13px;padding:5px 10px;">미지정 ${unassignedPts}P</span>
+          ${uncheckedCount ? `<span class="badge badge-amber" style="font-size:13px;padding:5px 10px;">확인 필요 ${uncheckedCount}건은 합계에서 빠짐</span>` : ''}
         </div>
       </section>
 
@@ -164,7 +167,7 @@ export function renderRecordsView(state) {
                     <td><strong>#${esc(c.chartNo)} ${esc(c.name)}</strong></td>
                     <td><span class="badge ${pt === 'combo' ? 'badge-combo' : pt === 'esthetic' ? 'badge-esthetic' : 'badge-nurse'}">${pt === 'combo' ? '간호+관리' : pt === 'esthetic' ? '관리' : '간호'}</span></td>
                     <td>${esc(c.procedures.map((p) => `${p.name}(${p.optionLabel})`).join(' + '))}</td>
-                    <td class="num"><strong>${getCardPoints(c)}P</strong></td>
+                    <td class="num"><strong>${getCardPoints(c)}P</strong>${countNeedsCheck(c.procedures) ? ' <span class="badge badge-amber">확인 필요</span>' : ''}</td>
                     <td>${esc(c.bed || '-')} → ${esc(c.room || '-')}</td>
                     <td>${esc(doc ? doc.name : '미지정')}</td>
                     <td class="num">${fmtMin(c.timestamps?.registeredMin)} → ${fmtMin(c.timestamps?.completedMin)}</td>

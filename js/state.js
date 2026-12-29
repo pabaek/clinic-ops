@@ -8,7 +8,7 @@ import {
   createInitialChat,
 } from './data.js';
 
-export const APP_VERSION = 'v1.0.2';
+export const APP_VERSION = 'v1.0.3';
 const STORAGE_KEY = 'clinic-ops:state:v1';
 
 export const STATUS_LABELS = {
@@ -196,6 +196,58 @@ export function getCardWaterfall(card, simMinutes, slaCallMin = DEFAULT_SETTINGS
 }
 
 // VegaS 차트 텍스트 복붙 간편 파서 (이중 입력 최소화 프로토타입 기능)
+const AMOUNT = {
+  shot: { name: '샷수', re: /(\d[\d,]*(?:\.\d+)?)\s*(?:샷|라인|줄|shots?|lines?)/gi, bare: /(?<![\d.,])\d{3,4}(?![\d.,])/g },
+  joule: { name: '줄(J) 수', re: /(\d[\d,]*(?:\.\d+)?\s*만?)\s*(?:줄|J)/gi, bare: /\d+(?:\.\d+)?\s*만/g },
+  unit: { name: '용량', re: /(\d[\d,]*(?:\.\d+)?)\s*(?:u(?![a-z])|유닛|단위)/gi },
+  area: { name: '부위 수', re: /(\d+)\s*부위/g },
+  cc: { name: '용량', re: /(\d+(?:\.\d+)?)\s*(?:cc|ml)/gi },
+  syringe: { name: '실린지 수', re: /(\d+(?:\.\d+)?)\s*(?:실린지|시린지|syr)/gi },
+};
+
+function toAmount(text) {
+  const n = Number(text.replace(/[,\s만]/g, ''));
+  return text.includes('만') ? n * 10000 : n;
+}
+
+// 적힌 수량이 목록과 정확히 하나로 맞을 때만 옵션을 정함
+function byAmount(kind, map) {
+  return (line) => {
+    let found = [...line.matchAll(kind.re)].map((m) => ({ text: m[0].trim(), value: toAmount(m[1]) }));
+    if (!found.length && kind.bare) {
+      found = [...line.matchAll(kind.bare)].map((m) => ({ text: m[0].trim(), value: toAmount(m[0]) }));
+    }
+    if (!found.length) return { optId: null, label: `${kind.name} 안 적힘` };
+    const multiple = line.match(/[x×*]\s*(?:[2-9]|\d{2,})(?!\d)|(?<!\d)(?:[2-9]|\d{2,})\s*(?:개|병|바이알)/i);
+    const optId = map[found[0].value];
+    if (found.length === 1 && !multiple && optId) return { optId };
+    return { optId: null, label: [...found.map((f) => f.text), ...(multiple ? [multiple[0].trim()] : [])].join(' + ') };
+  };
+}
+
+function byKind(kinds) {
+  return (line) => {
+    const hits = kinds.filter(([re]) => re.test(line));
+    return hits.length === 1 ? { optId: hits[0][1] } : { optId: null, label: hits.length ? '종류 여러 개' : '종류·부위 확인' };
+  };
+}
+
+export function countNeedsCheck(procedures) {
+  return procedures.filter((p) => p.needsCheck).length;
+}
+
+// '확인 필요' 시술에 직원이 고른 옵션을 확정
+export function resolveProcedure(proc, optionId) {
+  const opt = PROCEDURE_CATALOG.find((c) => c.id === proc.catalogId)?.options.find((o) => o.id === optionId);
+  if (!opt) return false;
+  if (!proc.memo) proc.memo = `VegaS 원문: ${proc.sourceLine}`;
+  proc.optionId = opt.id;
+  proc.optionLabel = opt.label;
+  proc.points = opt.points;
+  proc.needsCheck = false;
+  return true;
+}
+
 export function parseVegasClipboardText(rawText) {
   const result = {
     chartNo: '',
@@ -217,22 +269,23 @@ export function parseVegasClipboardText(rawText) {
     result.outTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
   }
 
+  // pick이 null을 돌려주면 임의로 정하지 않고 '확인 필요'로 남김
   const keywordRules = [
-    { re: /울쎄라/i, catId: 'lifting-ulthera', optId: (t) => /600/i.test(t) ? 'ul-600' : 'ul-300' },
-    { re: /슈링크/i, catId: 'lifting-shrink', optId: (t) => /600/i.test(t) ? 'sh-600' : /500/i.test(t) ? 'sh-500' : 'sh-300' },
-    { re: /올리지오/i, catId: 'lifting-oligio', optId: (t) => /600/i.test(t) ? 'ol-600' : 'ol-300' },
-    { re: /온다/i, catId: 'lifting-onda', optId: (t) => /5만|5J/i.test(t) ? 'od-5' : 'od-4' },
-    { re: /턱보톡스/i, catId: 'botox-jaw', optId: (t) => /100u/i.test(t) ? 'bj-100' : 'bj-50' },
-    { re: /주름보톡스|이마보톡스|미간보톡스/i, catId: 'botox-wrinkle', optId: (t) => /3부위/i.test(t) ? 'bw-3' : /2부위/i.test(t) ? 'bw-2' : 'bw-1' },
-    { re: /벨로테로|필러/i, catId: 'filler-belotero', optId: (t) => /2cc/i.test(t) ? 'fb-2' : /3cc/i.test(t) ? 'fb-3' : 'fb-1' },
-    { re: /리쥬란/i, catId: 'booster-rejuran', optId: (t) => /4cc/i.test(t) ? 'rj-4' : 'rj-2' },
-    { re: /리투오|셀르디엠/i, catId: 'booster-re2o', optId: () => 'r2-1' },
-    { re: /피코토닝|토닝|클라리티|더마브이/i, catId: 'laser-toning', optId: (t) => /듀얼/i.test(t) ? 'lt-dual' : 'lt-pico' },
-    { re: /제모|젠맥|아포지/i, catId: 'hair-removal', optId: (t) => /브라질리언/i.test(t) ? 'hr-braz' : 'hr-arm' },
-    { re: /라라필/i, catId: 'skincare', optId: () => 'sc-lala' },
-    { re: /아쿠아필/i, catId: 'skincare', optId: () => 'sc-aqua' },
-    { re: /크라이오/i, catId: 'skincare', optId: () => 'sc-cryo' },
-    { re: /LDM/i, catId: 'skincare', optId: () => 'sc-ldm' },
+    { re: /울쎄라/i, catId: 'lifting-ulthera', pick: byAmount(AMOUNT.shot, { 300: 'ul-300', 600: 'ul-600' }) },
+    { re: /슈링크/i, catId: 'lifting-shrink', pick: byAmount(AMOUNT.shot, { 300: 'sh-300', 500: 'sh-500', 600: 'sh-600' }) },
+    { re: /올리지오/i, catId: 'lifting-oligio', pick: byAmount(AMOUNT.shot, { 300: 'ol-300', 600: 'ol-600' }) },
+    { re: /온다/i, catId: 'lifting-onda', pick: byAmount(AMOUNT.joule, { 40000: 'od-4', 50000: 'od-5', 100000: 'od-b10' }) },
+    { re: /턱\s*보톡스/i, catId: 'botox-jaw', pick: byAmount(AMOUNT.unit, { 50: 'bj-50', 100: 'bj-100' }) },
+    { re: /(?:주름|이마|미간)\s*보톡스/i, catId: 'botox-wrinkle', pick: byAmount(AMOUNT.area, { 1: 'bw-1', 2: 'bw-2', 3: 'bw-3', 4: 'bw-4', 5: 'bw-5' }) },
+    { re: /벨로테로|필러/i, catId: 'filler-belotero', pick: byAmount(AMOUNT.cc, { 1: 'fb-1', 2: 'fb-2', 3: 'fb-3' }) },
+    { re: /리쥬란/i, catId: 'booster-rejuran', pick: byAmount(AMOUNT.cc, { 2: 'rj-2', 4: 'rj-4' }) },
+    { re: /리투오|셀르디엠/i, catId: 'booster-re2o', pick: byAmount(AMOUNT.syringe, { 1: 'r2-1', 2: 'r2-2' }) },
+    { re: /토닝|클라리티|더마브이/i, catId: 'laser-toning', pick: byKind([[/피코/i, 'lt-pico'], [/듀얼/i, 'lt-dual'], [/클라리티|더마브이/i, 'lt-derma']]) },
+    { re: /제모|젠맥|아포지/i, catId: 'hair-removal', pick: byKind([[/브라질리언/i, 'hr-braz'], [/인중\s*[+,/&]?\s*턱/i, 'hr-face'], [/겨드랑이|인중(?!\s*[+,/&]?\s*턱)/i, 'hr-arm']]) },
+    { re: /라라필/i, catId: 'skincare', pick: () => ({ optId: 'sc-lala' }) },
+    { re: /아쿠아필/i, catId: 'skincare', pick: () => ({ optId: 'sc-aqua' }) },
+    { re: /크라이오/i, catId: 'skincare', pick: () => ({ optId: 'sc-cryo' }) },
+    { re: /LDM/i, catId: 'skincare', pick: () => ({ optId: 'sc-ldm' }) },
   ];
 
   // 줄 단위로 읽어 다른 시술의 샷수·용량·수면 여부가 섞이지 않게 함
@@ -240,21 +293,27 @@ export function parseVegasClipboardText(rawText) {
   const allLines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const numbered = allLines.filter((l) => /^\d+\s*[.)]/.test(l));
   const seen = new Set();
-  for (const t of numbered.length ? numbered : allLines) {
+  for (const line of numbered.length ? numbered : allLines) {
+    const t = line.replace(/^\d+\s*[.)]\s*/, '');
     for (const rule of keywordRules) {
       if (!rule.re.test(t)) continue;
       const cat = PROCEDURE_CATALOG.find((c) => c.id === rule.catId);
-      const opt = cat?.options.find((o) => o.id === rule.optId(t)) || cat?.options[0];
-      if (!cat || !opt || seen.has(`${cat.id}:${opt.id}`)) continue;
-      seen.add(`${cat.id}:${opt.id}`);
+      if (!cat) continue;
+      const picked = rule.pick(t);
+      const opt = cat.options.find((o) => o.id === picked.optId) || null;
+      const label = opt ? opt.label : picked.label;
+      if (seen.has(`${cat.id}:${label}`)) continue;
+      seen.add(`${cat.id}:${label}`);
       result.procedures.push({
         uid: `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         catalogId: cat.id,
-        optionId: opt.id,
+        optionId: opt ? opt.id : null,
         name: cat.name,
-        optionLabel: opt.label,
+        optionLabel: label,
         part: cat.part,
-        points: opt.points,
+        points: opt ? opt.points : 0,
+        needsCheck: !opt,
+        sourceLine: t.slice(0, 60),
         needsDoctor: cat.needsDoctor,
         sleep: /수면/i.test(t),
         memo: '',

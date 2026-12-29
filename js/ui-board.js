@@ -4,6 +4,7 @@ import {
   getAnesthesiaStatus,
   getCallDelayMin,
   getCardPartType,
+  countNeedsCheck,
   getCardPoints,
   getDoctorById,
   getOuttimeRemainMin,
@@ -184,7 +185,7 @@ function renderRegPanel(state, draft) {
         <div>
           <div class="field-label">
             <span>시술 추가<span class="req">*</span></span>
-            <span class="badge badge-slate num">합계 ${totalP}P</span>
+            <span class="badge badge-slate num">합계 ${totalP}P${countNeedsCheck(draft.procedures) ? ` · 확인 필요 ${countNeedsCheck(draft.procedures)}건` : ''}</span>
           </div>
           <select class="select" data-draft="selectedCatalogId">
             <option value="">시술 선택...</option>
@@ -228,10 +229,11 @@ function renderRegPanel(state, draft) {
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                   <div>
                     <span class="badge ${p.part === '간호' ? 'badge-nurse' : 'badge-esthetic'}">${p.part}</span>
-                    <strong>${esc(p.name)}</strong> (${esc(p.optionLabel)} · <span class="num">${p.points}P</span>)
+                    <strong>${esc(p.name)}</strong> (${esc(p.optionLabel)} · <span class="num">${p.needsCheck ? '포인트 미정' : `${p.points}P`}</span>)
                   </div>
                   <button class="btn btn-xs btn-ghost" data-action="remove-draft-proc" data-idx="${idx}">✕</button>
                 </div>
+                ${renderNeedsCheck(p)}
                 <div style="display:flex;gap:6px;margin-top:6px;align-items:center;">
                   <input class="input" style="padding:4px 7px;font-size:11.5px;" placeholder="시술 메모 (부위·특이사항)"
                     value="${esc(p.memo)}" data-action="edit-draft-proc-memo" data-idx="${idx}" />
@@ -499,6 +501,25 @@ function renderStageBody(state, stage, cards, busyDoctorIds) {
   `;
 }
 
+// 자동으로 정하지 못한 옵션을 직원이 바로 고르는 칸 (cardId가 없으면 등록 폼)
+function renderNeedsCheck(p, cardId = '') {
+  if (!p.needsCheck) return '';
+  const cat = PROCEDURE_CATALOG.find((c) => c.id === p.catalogId);
+  return `
+    <div class="needs-check">
+      <div><strong>확인 필요</strong> · VegaS 원문: ${esc(p.sourceLine)}</div>
+      <div class="chip-grid">
+        ${(cat?.options || [])
+          .map(
+            (o) => `<button type="button" class="chip" data-action="resolve-proc" data-uid="${esc(p.uid)}"
+              data-opt-id="${esc(o.id)}" ${cardId ? `data-card-id="${esc(cardId)}"` : ''}>${esc(o.label)} · ${o.points}P</button>`
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderCard(state, card, busyDoctorIds) {
   const partType = getCardPartType(card);
   const doc = getDoctorById(state.doctors, card.assignedDoctorId);
@@ -535,6 +556,7 @@ function renderCard(state, card, busyDoctorIds) {
             ${card.tags?.includes('★') ? '<span class="vip-star">★</span>' : ''}
             <span class="cust-name">${esc(card.name)}</span>
             <span class="badge badge-slate num">${pts}P</span>
+            ${countNeedsCheck(card.procedures) ? '<span class="badge badge-amber">확인 필요</span>' : ''}
           </div>
           <div style="display:flex;gap:4px;align-items:center;">
             <button class="btn btn-xs btn-ghost" data-action="open-waterfall-modal" data-card-id="${esc(card.id)}" title="고객 타임라인 상세 보기">타임라인</button>
@@ -616,8 +638,9 @@ function renderCard(state, card, busyDoctorIds) {
               ${p.done ? '<span class="badge badge-green">완료</span>' : ''}
               ${p.memo ? `<div class="proc-sub" style="margin-top:2px;">메모: ${esc(p.memo)}</div>` : ''}
             </div>
-            <span class="num" style="font-size:11px;color:var(--ink-muted);">${p.points}P</span>
+            <span class="num" style="font-size:11px;color:var(--ink-muted);">${p.needsCheck ? '미정' : `${p.points}P`}</span>
           </div>
+          ${renderNeedsCheck(p, card.id)}
         `
           )
           .join('')}
