@@ -8,7 +8,7 @@ import {
   createInitialChat,
 } from './data.js';
 
-export const APP_VERSION = 'v1.0.4';
+export const APP_VERSION = 'v1.0.5';
 const STORAGE_KEY = 'clinic-ops:state:v1';
 
 export const STATUS_LABELS = {

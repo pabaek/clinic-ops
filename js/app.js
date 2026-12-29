@@ -1021,7 +1021,13 @@ async function checkForUpdate() {
     // silently ignore offline/file errors
   }
 }
-document.getElementById('btn-apply-update')?.addEventListener('click', async () => {
+// 파일을 추가하면 여기에도 넣어야 업데이트 때 함께 새로 받음
+const APP_FILES = ['./', './index.html', './styles.css', './manifest.webmanifest', ...['app', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js`)];
+
+document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
+  e.currentTarget.disabled = true;
+  // 브라우저가 최대 10분 보관한 옛 파일을 새 파일로 바꾼 뒤 새로고침
+  await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));
   if ('caches' in window) {
     const keys = await caches.keys();
     await Promise.all(keys.filter((k) => k.startsWith('clinic-ops:')).map((k) => caches.delete(k)));
