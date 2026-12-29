@@ -4,6 +4,7 @@ import {
   getAnesthesiaStatus,
   getCallDelayMin,
   getCardPartType,
+  CUSTOM_KINDS,
   countNeedsCheck,
   getCardPoints,
   getDoctorById,
@@ -228,8 +229,8 @@ function renderRegPanel(state, draft) {
               <div class="selected-proc-item">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                   <div>
-                    <span class="badge ${p.part === '간호' ? 'badge-nurse' : 'badge-esthetic'}">${p.part}</span>
-                    <strong>${esc(p.name)}</strong> (${esc(p.optionLabel)} · <span class="num">${p.needsCheck ? '포인트 미정' : `${p.points}P`}</span>)
+                    <span class="badge ${partBadge(p.part)}">${p.part}</span>
+                    <strong>${esc(p.name)}</strong> (${esc(p.optionLabel)} · <span class="num">${p.needsCheck || p.noPoints ? '포인트 미정' : `${p.points}P`}</span>)
                   </div>
                   <button class="btn btn-xs btn-ghost" data-action="remove-draft-proc" data-idx="${idx}">✕</button>
                 </div>
@@ -313,8 +314,8 @@ function renderBoardPanel(state) {
   // Filter cards by part, search, myOnly
   const q = (state.ui.searchQuery || '').trim().toLowerCase();
   const baseFilter = (card) => {
-    if (state.ui.partFilter === '간호' && !card.procedures.some((p) => p.part === '간호')) return false;
-    if (state.ui.partFilter === '관리' && !card.procedures.some((p) => p.part === '관리')) return false;
+    if (state.ui.partFilter === '간호' && !card.procedures.some((p) => p.part === '간호' || p.part === '미정')) return false;
+    if (state.ui.partFilter === '관리' && !card.procedures.some((p) => p.part === '관리' || p.part === '미정')) return false;
     if (state.ui.myOnly && state.currentRole === '원장' && card.assignedDoctorId !== state.currentDoctorId) return false;
     if (q) {
       const hay = `${card.chartNo} ${card.name} ${card.bed} ${card.room} ${card.requestNote} ${card.procedures.map((p) => p.name + p.optionLabel).join(' ')}`.toLowerCase();
@@ -501,10 +502,43 @@ function renderStageBody(state, stage, cards, busyDoctorIds) {
   `;
 }
 
+function partBadge(part) {
+  return part === '간호' ? 'badge-nurse' : part === '관리' ? 'badge-esthetic' : 'badge-amber';
+}
+
+// 목록에 없는 시술: 목록에서 고르거나 적힌 이름 그대로 등록
+function renderUnlistedPicker(p, cardAttr) {
+  const attrs = `data-uid="${esc(p.uid)}" ${cardAttr}`;
+  return `
+    <select class="select" style="margin-top:6px;" aria-label="목록에서 시술 고르기" data-action="resolve-proc-select" ${attrs}>
+      <option value="">목록에서 고르기...</option>
+      ${PROCEDURE_CATALOG.map(
+        (c) => `<optgroup label="${esc(c.name)}">
+          ${c.options.map((o) => `<option value="${esc(c.id)}|${esc(o.id)}">${esc(o.label)} · ${o.points}P</option>`).join('')}
+        </optgroup>`
+      ).join('')}
+    </select>
+    <div style="margin-top:6px;">목록에 없으면 이름 그대로 등록 (포인트 미정)</div>
+    <div class="chip-grid">
+      ${Object.entries(CUSTOM_KINDS)
+        .map(([id, k]) => `<button type="button" class="chip" data-action="keep-custom-proc" data-kind="${id}" ${attrs}>${k.label}</button>`)
+        .join('')}
+    </div>
+  `;
+}
+
 // 자동으로 정하지 못한 옵션을 직원이 바로 고르는 칸 (cardId가 없으면 등록 폼)
 function renderNeedsCheck(p, cardId = '') {
   if (!p.needsCheck) return '';
   const cat = PROCEDURE_CATALOG.find((c) => c.id === p.catalogId);
+  if (!cat) {
+    return `
+      <div class="needs-check">
+        <div><strong>확인 필요</strong> · VegaS 원문: ${esc(p.sourceLine)}</div>
+        ${renderUnlistedPicker(p, cardId ? `data-card-id="${esc(cardId)}"` : '')}
+      </div>
+    `;
+  }
   return `
     <div class="needs-check">
       <div><strong>확인 필요</strong> · VegaS 원문: ${esc(p.sourceLine)}</div>
@@ -631,14 +665,14 @@ function renderCard(state, card, busyDoctorIds) {
             (p) => `
           <div class="proc-row">
             <div>
-              <span class="badge ${p.part === '간호' ? 'badge-nurse' : 'badge-esthetic'}">${p.part}</span>
+              <span class="badge ${partBadge(p.part)}">${p.part}</span>
               <span class="proc-name" style="${p.done ? 'text-decoration:line-through;opacity:0.55;' : ''}">${esc(p.name)}</span>
               <span class="proc-sub">(${esc(p.optionLabel)})</span>
               ${p.sleep ? '<span class="badge badge-rose">수면</span>' : ''}
               ${p.done ? '<span class="badge badge-green">완료</span>' : ''}
               ${p.memo ? `<div class="proc-sub" style="margin-top:2px;">메모: ${esc(p.memo)}</div>` : ''}
             </div>
-            <span class="num" style="font-size:11px;color:var(--ink-muted);">${p.needsCheck ? '미정' : `${p.points}P`}</span>
+            <span class="num" style="font-size:11px;color:var(--ink-muted);">${p.needsCheck || p.noPoints ? '포인트 미정' : `${p.points}P`}</span>
           </div>
           ${renderNeedsCheck(p, card.id)}
         `

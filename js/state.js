@@ -8,7 +8,7 @@ import {
   createInitialChat,
 } from './data.js';
 
-export const APP_VERSION = 'v1.0.3';
+export const APP_VERSION = 'v1.0.4';
 const STORAGE_KEY = 'clinic-ops:state:v1';
 
 export const STATUS_LABELS = {
@@ -236,11 +236,51 @@ export function countNeedsCheck(procedures) {
   return procedures.filter((p) => p.needsCheck).length;
 }
 
+// 포인트를 아직 정하지 못해 합계에서 빠진 시술 수
+export function countNoPoints(procedures) {
+  return procedures.filter((p) => p.needsCheck || p.noPoints).length;
+}
+
+// 목록에 없는 시술을 이름 그대로 등록할 때의 구분
+export const CUSTOM_KINDS = {
+  nurse: { label: '간호 시술', part: '간호', needsDoctor: true },
+  esthetic: { label: '관리 시술', part: '관리', needsDoctor: true },
+  solo: { label: '관리 단독 (원장 없음)', part: '관리', needsDoctor: false },
+};
+
+export function keepAsCustom(proc, kindId) {
+  const kind = CUSTOM_KINDS[kindId];
+  if (!kind) return false;
+  proc.part = kind.part;
+  proc.needsDoctor = kind.needsDoctor;
+  proc.optionLabel = '목록 외';
+  proc.needsCheck = false;
+  proc.noPoints = true;
+  return true;
+}
+
+// 줄에서 목록에 없는 시술로 보이는 부분만 골라냄 (수량·부위·수면 같은 말만 있으면 제외)
+const NOT_PROCEDURE = /\d[\d,.]*\s*만?\s*(?:샷|라인|줄|shots?|lines?|cc|ml|유닛|단위|부위|실린지|시린지|syr|회차?|개|병|바이알|분|[uj](?![a-z]))?|수면|마취|크림|서비스|이벤트|추가|포함|얼굴|전체|풀페이스|이마|미간|눈가|볼|팔자|인중|턱|목|겨드랑이|남자|여자|진정|재생/gi;
+const INFO_LINE = /No\.?\s*\d|차트|고객|성함|이름|까지|아웃|퇴실|★|희망|주의|요청|메모|특이|예약|내원|원장|담당|수납|결제|동의서|연락처|전화|생년|알레르기|progress|01\d[-\s]?\d{3,4}|\d{2,4}[-./]\d{1,2}[-./]\d/i;
+
+function findUnlisted(line, rules) {
+  return line
+    .replace(/\([^)]*\)/g, ' ')
+    .split(/[+,]/)
+    .map((s) => s.trim())
+    .filter((s) => s && !rules.some((r) => r.re.test(s)) && s.replace(NOT_PROCEDURE, '').replace(/[^가-힣a-z]/gi, '').length >= 2);
+}
+
 // '확인 필요' 시술에 직원이 고른 옵션을 확정
-export function resolveProcedure(proc, optionId) {
-  const opt = PROCEDURE_CATALOG.find((c) => c.id === proc.catalogId)?.options.find((o) => o.id === optionId);
+export function resolveProcedure(proc, optionId, catalogId = proc.catalogId) {
+  const cat = PROCEDURE_CATALOG.find((c) => c.id === catalogId);
+  const opt = cat?.options.find((o) => o.id === optionId);
   if (!opt) return false;
   if (!proc.memo) proc.memo = `VegaS 원문: ${proc.sourceLine}`;
+  proc.catalogId = cat.id;
+  proc.name = cat.name;
+  proc.part = cat.part;
+  proc.needsDoctor = cat.needsDoctor;
   proc.optionId = opt.id;
   proc.optionLabel = opt.label;
   proc.points = opt.points;
@@ -286,15 +326,17 @@ export function parseVegasClipboardText(rawText) {
     { re: /아쿠아필/i, catId: 'skincare', pick: () => ({ optId: 'sc-aqua' }) },
     { re: /크라이오/i, catId: 'skincare', pick: () => ({ optId: 'sc-cryo' }) },
     { re: /LDM/i, catId: 'skincare', pick: () => ({ optId: 'sc-ldm' }) },
+    { re: /모델링/i, catId: 'skincare', pick: () => ({ optId: 'sc-model' }) },
+    { re: /비타민|소노/i, catId: 'skincare', pick: () => ({ optId: 'sc-vit' }) },
   ];
 
   // 줄 단위로 읽어 다른 시술의 샷수·용량·수면 여부가 섞이지 않게 함
   // 번호 매긴 줄이 있으면 그 줄만 시술로 보고, 메모 줄의 시술명은 무시
   const allLines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const numbered = allLines.filter((l) => /^\d+\s*[.)]/.test(l));
+  const numbered = allLines.filter((l) => /^\d{1,2}\s*[.)](?!\d)/.test(l));
   const seen = new Set();
   for (const line of numbered.length ? numbered : allLines) {
-    const t = line.replace(/^\d+\s*[.)]\s*/, '');
+    const t = line.replace(/^(?:\d{1,2}\s*[.)](?!\d)|[-*•])\s*/, '');
     for (const rule of keywordRules) {
       if (!rule.re.test(t)) continue;
       const cat = PROCEDURE_CATALOG.find((c) => c.id === rule.catId);
@@ -315,6 +357,29 @@ export function parseVegasClipboardText(rawText) {
         needsCheck: !opt,
         sourceLine: t.slice(0, 60),
         needsDoctor: cat.needsDoctor,
+        sleep: /수면/i.test(t),
+        memo: '',
+        done: false,
+      });
+    }
+
+    // 목록에 없는 시술은 빠뜨리지 않고 적힌 이름 그대로 '확인 필요'로 남김
+    // 번호 줄은 시술로 적은 것이므로 안내 문구로 시작할 때만 건너뜀
+    if (numbered.length ? /^(?:★|주의|희망|요청|메모|특이|알레르기|예약|수납|동의서)/.test(t) : INFO_LINE.test(t)) continue;
+    for (const text of findUnlisted(t, keywordRules)) {
+      if (seen.has(`unlisted:${text}`)) continue;
+      seen.add(`unlisted:${text}`);
+      result.procedures.push({
+        uid: `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        catalogId: null,
+        optionId: null,
+        name: text.slice(0, 60),
+        optionLabel: '목록에 없음',
+        part: '미정',
+        points: 0,
+        needsCheck: true,
+        sourceLine: t.slice(0, 60),
+        needsDoctor: true,
         sleep: /수면/i.test(t),
         memo: '',
         done: false,

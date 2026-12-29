@@ -8,6 +8,7 @@ import {
   getStatusLabel,
   isDoctorOnLunch,
   countNeedsCheck,
+  keepAsCustom,
   loadState,
   parseTimeStr,
   parseVegasClipboardText,
@@ -173,6 +174,14 @@ function sendChatMessage() {
   render();
   const box = document.getElementById('chat-messages');
   if (box) box.scrollTop = box.scrollHeight;
+}
+
+// 카드에 등록된 시술 또는 등록 폼의 시술을 찾음
+function findProcByUid(el) {
+  const list = el.dataset.cardId
+    ? state.cards.find((c) => c.id === el.dataset.cardId)?.procedures
+    : draft.procedures;
+  return list?.find((p) => p.uid === el.dataset.uid);
 }
 
 function submitCardForm() {
@@ -363,10 +372,13 @@ document.addEventListener('click', (e) => {
       render();
       break;
     case 'resolve-proc': {
-      const proc = card
-        ? card.procedures.find((p) => p.uid === el.dataset.uid)
-        : draft.procedures.find((p) => p.uid === el.dataset.uid);
+      const proc = findProcByUid(el);
       if (proc && resolveProcedure(proc, el.dataset.optId)) render();
+      break;
+    }
+    case 'keep-custom-proc': {
+      const proc = findProcByUid(el);
+      if (proc && keepAsCustom(proc, el.dataset.kind)) render();
       break;
     }
     case 'submit-card':
@@ -434,7 +446,7 @@ document.addEventListener('click', (e) => {
       pushToast({
         title: checkCount ? `VegaS 입력 · 확인 필요 ${checkCount}건` : 'VegaS 파싱 완료',
         body: checkCount
-          ? `시술 ${parsed.procedures.length}건 중 ${checkCount}건은 옵션을 직접 골라 주세요. 고르기 전에는 포인트에 넣지 않습니다.`
+          ? `시술 ${parsed.procedures.length}건 중 ${checkCount}건은 직접 골라 주세요. 고르기 전에는 포인트에 넣지 않습니다.`
           : `시술 ${parsed.procedures.length}건이 등록 폼에 자동 입력되었습니다.`,
         kind: checkCount ? 'danger' : 'info',
       });
@@ -912,6 +924,12 @@ document.addEventListener('change', (e) => {
   if (el.dataset.draft) {
     draft[el.dataset.draft] = el.type === 'checkbox' ? el.checked : el.value;
     render();
+    return;
+  }
+  if (el.dataset.action === 'resolve-proc-select') {
+    const proc = findProcByUid(el);
+    const [catId, optId] = el.value.split('|');
+    if (proc && resolveProcedure(proc, optId, catId)) render();
     return;
   }
   if (el.dataset.action === 'toggle-draft-proc-sleep') {
