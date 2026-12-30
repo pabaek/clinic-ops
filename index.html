@@ -7,7 +7,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" />
-  <link rel="stylesheet" href="./styles.css?v=2.7.0" />
+  <link rel="stylesheet" href="./styles.css?v=2.8.0" />
 </head>
 <body>
   <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
@@ -31,15 +31,17 @@
       <div class="brand-meta">
         <div class="brand-title">
           <span>클리닉 플로우</span>
-          <span class="version-pill" id="app-version">v2.7.0</span>
+          <span class="version-pill" id="app-version">v2.8.0</span>
         </div>
         <div class="brand-sub">시술 운영 · 병목 관제 <span class="sim-clock" id="sim-clock">13:30</span></div>
       </div>
     </div>
 
     <div class="header-center">
-      <div class="sim-controls" title="프로토타입 시뮬레이션 제어">
-        <label class="role-sim-label">
+      <div class="sim-controls" title="계정 · 시뮬레이션 제어">
+        <span id="auth-account-pill" class="auth-account-pill" title="현재 로그인 계정">대표원장</span>
+        <button id="btn-auth-logout" class="btn btn-ghost btn-xs" data-action="auth-logout" title="로그아웃 또는 다른 계정으로 로그인">로그아웃</button>
+        <label class="role-sim-label" id="role-sim-wrap">
           <span>시점</span>
           <select id="role-switcher" class="select-compact">
             <option value="doc-1">원장 (원장 A)</option>
@@ -104,6 +106,6 @@
     <div id="modal-dialog" class="modal-dialog"></div>
   </div>
 
-  <script type="module" src="./js/app.js?v=2.7.0"></script>
+  <script type="module" src="./js/app.js?v=2.8.0"></script>
 </body>
 </html>

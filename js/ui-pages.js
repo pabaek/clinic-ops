@@ -1,4 +1,12 @@
-import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=2.7.0';
+import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=2.8.0';
+import {
+  ACCOUNT_CATEGORIES,
+  PERMISSION_ITEMS,
+  countActiveAdmins,
+  getCategoryDefaultPerms,
+  getCategoryMeta,
+  getLoggedInAccount,
+} from './auth.js?v=2.8.0';
 import {
   APP_VERSION,
   RX_STATUS_LABELS,
@@ -22,7 +30,7 @@ import {
   getRoleCaps,
   getZoneFlowAndLoad,
   isOfflineLocked,
-} from './state.js?v=2.7.0';
+} from './state.js?v=2.8.0';
 
 function esc(str) {
   return String(str ?? '')
@@ -2122,21 +2130,233 @@ function renderAnnualLeaveTab(state) {
 }
 
 // 설정·관리
+export function renderLoginScreen(state) {
+  const accounts = (state.auth?.accounts || []).filter((a) => a.status === 'active');
+  const reason = state.auth?.lastLogoutReason || '';
+  return `
+    <div class="auth-screen">
+      <div class="panel auth-card">
+        <div class="auth-brand">
+          <div class="brand-mark" aria-hidden="true">CF</div>
+          <div>
+            <div style="font-size:18px;font-weight:900;color:var(--ink-primary);">클리닉 플로우 <span class="version-pill">${esc(APP_VERSION)}</span></div>
+            <div style="font-size:12px;color:var(--ink-muted);">미용병원 시술 운영 · 병목 관제 로그인</div>
+          </div>
+        </div>
+
+        <div class="auth-demo-notice">
+          <strong>체험판 로컬 데모 인증</strong> — 브라우저 로컬 저장소 기반 테스트용입니다. <strong>실제 비밀번호는 입력하지 마세요.</strong> (실운영 전환 시 Firebase Auth 서울 리전으로 교체)
+        </div>
+
+        ${reason ? `<div class="auth-error-banner">${esc(reason)}</div>` : ''}
+        <div id="auth-login-error" class="auth-error-banner hidden"></div>
+
+        <div style="display:flex;flex-direction:column;gap:9px;margin-top:8px;">
+          <div>
+            <div class="field-label"><span>아이디</span></div>
+            <input id="login-id" type="text" class="input" placeholder="예: admin, doc1, nurse1" autocomplete="username" />
+          </div>
+          <div>
+            <div class="field-label"><span>비밀번호</span></div>
+            <input id="login-pw" type="password" class="input" placeholder="비밀번호 입력 (데모 초기값: 123456)" autocomplete="current-password" />
+          </div>
+          <button type="button" class="btn btn-primary btn-block" data-action="auth-submit-login" style="margin-top:4px;padding:9px 12px;">로그인</button>
+        </div>
+
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border-light);">
+          <div style="font-size:11.5px;font-weight:700;color:var(--ink-muted);margin-bottom:6px;">체험판 빠른 계정 채우기 (클릭 시 아이디·데모 비번 자동 입력)</div>
+          <div class="smart-time-chips">
+            ${accounts
+              .slice(0, 10)
+              .map((a) => {
+                const meta = getCategoryMeta(a.category);
+                return `<button type="button" class="smart-time-chip" data-action="auth-fill-demo" data-login-id="${esc(a.loginId)}">${esc(a.name)} <span style="opacity:0.7;">(${esc(meta.label)})</span></button>`;
+              })
+              .join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderForcePasswordChangeScreen(state, acc) {
+  const meta = getCategoryMeta(acc.category);
+  return `
+    <div class="auth-screen">
+      <div class="panel auth-card">
+        <div class="auth-brand">
+          <div class="brand-mark" aria-hidden="true">CF</div>
+          <div>
+            <div style="font-size:17px;font-weight:900;color:var(--ink-primary);">최초 비밀번호 변경 필요</div>
+            <div style="font-size:12px;color:var(--ink-muted);">${esc(acc.name)} (${esc(acc.loginId)} · ${esc(meta.label)})</div>
+          </div>
+        </div>
+
+        <div class="auth-demo-notice">
+          관리자가 발급한 임시 비밀번호로 로그인했습니다. <strong>새 비밀번호(6자 이상)로 변경</strong>해야 업무 화면에 진입할 수 있습니다.
+        </div>
+
+        <div id="force-pw-error" class="auth-error-banner hidden"></div>
+
+        <div style="display:flex;flex-direction:column;gap:9px;margin-top:8px;">
+          <div>
+            <div class="field-label"><span>현재 (임시) 비밀번호</span></div>
+            <input id="force-pw-cur" type="password" class="input" placeholder="방금 로그인한 임시 비밀번호" autocomplete="current-password" />
+          </div>
+          <div>
+            <div class="field-label"><span>새 비밀번호 (6자 이상)</span></div>
+            <input id="force-pw-next" type="password" class="input" placeholder="새 비밀번호" autocomplete="new-password" />
+          </div>
+          <div>
+            <div class="field-label"><span>새 비밀번호 확인</span></div>
+            <input id="force-pw-confirm" type="password" class="input" placeholder="새 비밀번호 다시 입력" autocomplete="new-password" />
+          </div>
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <button type="button" class="btn" data-action="auth-logout">로그아웃</button>
+            <button type="button" class="btn btn-primary" style="flex:1;" data-action="auth-submit-force-pw">비밀번호 변경 후 시작</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderAccountFormModalHtml(state, editAcc = null, selectedCat = null) {
+  const isEdit = Boolean(editAcc);
+  const cat = selectedCat || editAcc?.category || 'coord';
+  const defaults = getCategoryDefaultPerms(cat);
+  const currentPerms =
+    cat === 'tv_readonly' || cat === 'admin'
+      ? defaults
+      : { ...defaults, ...(isEdit && editAcc.category === cat ? editAcc.permOverrides || {} : {}) };
+  const isFixedCat = cat === 'admin' || cat === 'tv_readonly';
+  const opsPerms = PERMISSION_ITEMS.filter((p) => p.group === '현장 운영');
+  const mgmtPerms = PERMISSION_ITEMS.filter((p) => p.group === '관리 · 열람');
+
+  return `
+    <div class="modal-head">
+      <div class="modal-title">${isEdit ? `계정·권한 수정 — ${esc(editAcc.name)} (${esc(editAcc.loginId)})` : '새 직원 계정 만들기'}</div>
+      <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <div>
+        <div class="field-label"><span>아이디 <span class="req">*</span></span></div>
+        <input id="acc-form-login-id" type="text" class="input" placeholder="영문소문자·숫자 (예: nurse2)" value="${esc(editAcc?.loginId || '')}" ${isEdit ? 'disabled' : ''} />
+      </div>
+      <div>
+        <div class="field-label"><span>표시 이름 <span class="req">*</span></span></div>
+        <input id="acc-form-name" type="text" class="input" placeholder="예: 간호 2 / 원장 C" value="${esc(editAcc?.name || '')}" />
+      </div>
+      <div>
+        <div class="field-label"><span>계정 카테고리 (직군) <span class="req">*</span></span></div>
+        <select id="acc-form-category" class="select" data-action="change-acc-form-category" data-edit-id="${esc(editAcc?.id || '')}">
+          ${ACCOUNT_CATEGORIES.map((c) => `<option value="${esc(c.id)}" ${cat === c.id ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+        </select>
+      </div>
+      ${
+        cat === 'admin' || cat === 'doctor'
+          ? `<div>
+               <div class="field-label"><span>연결 원장 (포인트·차팅 매핑)</span></div>
+               <select id="acc-form-doctor" class="select">
+                 ${state.doctors.map((d) => `<option value="${esc(d.id)}" ${(editAcc?.linkedDoctorId || 'doc-1') === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
+               </select>
+             </div>`
+          : `<div>
+               <div class="field-label"><span>카테고리 설명</span></div>
+               <div style="font-size:11.5px;color:var(--ink-secondary);padding:6px 8px;background:var(--bg-subtle);border-radius:6px;">${esc(getCategoryMeta(cat).desc)}</div>
+             </div>`
+      }
+    </div>
+
+    ${
+      !isEdit
+        ? `<div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;margin-top:8px;">
+             <div>
+               <div class="field-label"><span>임시 비밀번호 (6자 이상) <span class="req">*</span></span></div>
+               <input id="acc-form-temp-pw" type="text" class="input num" placeholder="예: clinic2026" value="123456" />
+             </div>
+             <button type="button" class="btn btn-sm" data-action="gen-acc-temp-pw">랜덤 생성</button>
+           </div>
+           <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:6px;cursor:pointer;">
+             <input id="acc-form-must-change" type="checkbox" checked /> 최초 로그인 시 본인 비밀번호 변경 강제 (권장)
+           </label>`
+        : ''
+    }
+
+    <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-light);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <strong style="font-size:12.5px;">세부 권한 설정</strong>
+        <span style="font-size:11px;color:var(--ink-muted);">
+          ${
+            cat === 'admin'
+              ? '대표원장 카테고리는 전체 권한 및 계정 관리 권한이 고정됩니다.'
+              : cat === 'tv_readonly'
+              ? 'TV 현황판은 보안상 읽기 전용으로 고정되며 권한을 추가할 수 없습니다.'
+              : '카테고리 기본값이 자동 선택됩니다. 팀장·부원장 등은 필요한 항목만 개별 ON/OFF 하세요.'
+          }
+        </span>
+      </div>
+
+      <div class="perm-group-title">현장 운영 권한</div>
+      <div class="perm-check-grid">
+        ${opsPerms
+          .map(
+            (p) => `
+          <label class="perm-check-item ${isFixedCat ? 'is-locked' : ''}">
+            <input type="checkbox" data-acc-perm="${esc(p.key)}" ${currentPerms[p.key] ? 'checked' : ''} ${isFixedCat ? 'disabled' : ''} />
+            <span>${esc(p.label)}</span>
+          </label>
+        `
+          )
+          .join('')}
+      </div>
+
+      <div class="perm-group-title" style="margin-top:8px;">관리 · 열람 권한 (계정 관리·마취방치 통계·마스터는 대표원장 전용 고정)</div>
+      <div class="perm-check-grid">
+        ${mgmtPerms
+          .map(
+            (p) => `
+          <label class="perm-check-item ${isFixedCat ? 'is-locked' : ''}">
+            <input type="checkbox" data-acc-perm="${esc(p.key)}" ${currentPerms[p.key] ? 'checked' : ''} ${isFixedCat ? 'disabled' : ''} />
+            <span>${esc(p.label)}</span>
+          </label>
+        `
+          )
+          .join('')}
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:14px;">
+      <button type="button" class="btn" data-action="close-modal">취소</button>
+      <button type="button" class="btn btn-primary" data-action="${isEdit ? 'submit-edit-account' : 'submit-create-account'}" data-edit-id="${esc(editAcc?.id || '')}">
+        ${isEdit ? '권한·정보 저장' : '계정 생성'}
+      </button>
+    </div>
+  `;
+}
+
 export function renderMyPageView(state) {
   const s = state.settings;
   const caps = getRoleCaps(state);
-  const tab = caps.canSeeAdminMaster ? (state.ui.settingsTab || 'policy') : 'policy';
+  const loggedAcc = getLoggedInAccount(state);
+  const activeAdmins = countActiveAdmins(state.auth?.accounts || []);
+  let tab = state.ui.settingsTab || 'policy';
+  if (tab === 'master' && !caps.canSeeAdminMaster) tab = 'policy';
+  if (tab === 'accounts' && !caps.canManageAccounts) tab = 'policy';
 
   return `
-    <div style="max-width:960px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
+    <div style="max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <div style="display:flex;align-items:center;gap:12px;">
-          <h2 style="margin:0;font-size:17.5px;font-weight:800;">${caps.canSeeAdminMaster ? '설정 · 관리자 마스터' : '병원 기준 · 내 설정'}</h2>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:17.5px;font-weight:800;">${caps.canSeeAdminMaster ? '설정 · 계정 · 관리자 마스터' : '병원 기준 · 내 계정'}</h2>
           ${
-            caps.canSeeAdminMaster
+            caps.canSeeAdminMaster || caps.canManageAccounts
               ? `<div class="sub-tabs">
-                   <button class="sub-tab ${tab === 'policy' ? 'active' : ''}" data-action="switch-settings-tab" data-tab="policy">병원 기준 · 내 설정</button>
-                   <button class="sub-tab ${tab === 'master' ? 'active' : ''}" data-action="switch-settings-tab" data-tab="master">관리자 마스터 (원장·직원·시술·룸·기기)</button>
+                   <button class="sub-tab ${tab === 'policy' ? 'active' : ''}" data-action="switch-settings-tab" data-tab="policy">병원 기준 · 내 계정</button>
+                   ${caps.canManageAccounts ? `<button class="sub-tab ${tab === 'accounts' ? 'active' : ''}" data-action="switch-settings-tab" data-tab="accounts">계정 · 권한 관리 (${(state.auth?.accounts || []).length})</button>` : ''}
+                   ${caps.canSeeAdminMaster ? `<button class="sub-tab ${tab === 'master' ? 'active' : ''}" data-action="switch-settings-tab" data-tab="master">관리자 마스터 (원장·직원·시술·룸·기기)</button>` : ''}
                  </div>`
               : ''
           }
@@ -2145,8 +2365,103 @@ export function renderMyPageView(state) {
       </div>
 
       ${
-        tab === 'policy'
+        tab === 'accounts' && caps.canManageAccounts
           ? `
+        <section class="panel" style="padding:15px 17px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div>
+              <h3 style="margin:0;font-size:15px;font-weight:800;">직원 계정 · 카테고리 · 세부 권한 관리</h3>
+              <div style="font-size:12px;color:var(--ink-muted);">
+                계정 생성 시 직군 카테고리(8종) 기본 권한이 자동 적용되며, 필요한 권한만 체크박스로 개별 추가/제한할 수 있습니다. 퇴사 처리 시 즉시 로그인이 차단됩니다.
+              </div>
+            </div>
+            <button class="btn btn-sm btn-primary" data-action="open-create-account-modal">+ 새 계정 만들기</button>
+          </div>
+
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>아이디</th>
+                  <th>이름</th>
+                  <th>카테고리</th>
+                  <th>권한 상태</th>
+                  <th>계정 상태</th>
+                  <th>관리</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(state.auth?.accounts || [])
+                  .map((a) => {
+                    const meta = getCategoryMeta(a.category);
+                    const ovEntries = Object.entries(a.permOverrides || {});
+                    const plusCnt = ovEntries.filter(([, v]) => v).length;
+                    const minusCnt = ovEntries.filter(([, v]) => !v).length;
+                    const isLastAdmin = a.category === 'admin' && a.status === 'active' && activeAdmins <= 1;
+                    const isSelf = loggedAcc?.id === a.id;
+                    return `
+                  <tr style="${a.status === 'retired' ? 'opacity:0.58;' : ''}">
+                    <td class="num"><strong>${esc(a.loginId)}</strong>${isSelf ? ' <span class="badge badge-esthetic">나</span>' : ''}</td>
+                    <td><strong>${esc(a.name)}</strong>${a.linkedDoctorId ? ` <span style="font-size:11px;color:var(--ink-muted);">(${esc(getDoctorById(state.doctors, a.linkedDoctorId)?.name || a.linkedDoctorId)})</span>` : ''}</td>
+                    <td><span class="badge ${a.category === 'admin' ? 'badge-combo' : a.category === 'tv_readonly' ? 'badge-amber' : 'badge-slate'}">${esc(meta.label)}</span></td>
+                    <td style="font-size:11.5px;">
+                      ${
+                        a.category === 'admin'
+                          ? '<span class="badge badge-combo">최고 권한 고정</span>'
+                          : a.category === 'tv_readonly'
+                          ? '<span class="badge badge-amber">읽기 전용 고정</span>'
+                          : ovEntries.length === 0
+                          ? '<span style="color:var(--ink-muted);">카테고리 기본</span>'
+                          : `<span class="badge badge-nurse num">커스텀 ${plusCnt ? `+${plusCnt}` : ''}${minusCnt ? ` -${minusCnt}` : ''}</span>`
+                      }
+                      ${a.mustChangePassword ? ' <span class="badge badge-amber">최초 비번 변경 대기</span>' : ''}
+                    </td>
+                    <td>
+                      <span class="badge ${a.status === 'active' ? 'badge-esthetic' : 'badge-rose'}">${a.status === 'active' ? '활성' : '퇴사 차단'}</span>
+                    </td>
+                    <td style="white-space:nowrap;">
+                      <button class="btn btn-xs" data-action="open-edit-account-modal" data-acc-id="${esc(a.id)}">권한·수정</button>
+                      <button class="btn btn-xs" data-action="open-reset-pw-modal" data-acc-id="${esc(a.id)}">비번 초기화</button>
+                      ${
+                        a.status === 'active'
+                          ? `<button class="btn btn-xs btn-danger-outline" data-action="toggle-account-status" data-acc-id="${esc(a.id)}" data-next-status="retired" ${isLastAdmin ? 'disabled title="마지막 활성 대표원장은 퇴사 차단할 수 없습니다"' : ''}>퇴사 차단</button>`
+                          : `<button class="btn btn-xs btn-primary" data-action="toggle-account-status" data-acc-id="${esc(a.id)}" data-next-status="active">재활성화</button>`
+                      }
+                    </td>
+                  </tr>
+                `;
+                  })
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div style="margin-top:10px;font-size:11.5px;color:var(--ink-muted);background:var(--bg-subtle);padding:9px 11px;border-radius:8px;">
+            <strong>보안 원칙:</strong> 계정·권한 관리, 마취 방치 통계, 관리자 마스터는 대표원장 전용 고정(권한 상승 차단). 마지막 활성 대표원장 계정은 잠금 방지를 위해 퇴사·강등이 차단됩니다.
+          </div>
+        </section>
+      `
+          : tab === 'policy'
+          ? `
+        ${
+          loggedAcc
+            ? `<section class="panel" style="padding:14px 16px;">
+                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                   <div>
+                     <strong style="font-size:14.5px;">내 로그인 계정</strong>
+                     <div style="font-size:12px;color:var(--ink-secondary);margin-top:2px;">
+                       <strong>${esc(loggedAcc.name)}</strong> (<span class="num">${esc(loggedAcc.loginId)}</span>) · <span class="badge badge-slate">${esc(getCategoryMeta(loggedAcc.category).label)}</span>
+                       <span style="color:var(--ink-muted);margin-left:6px;">로컬 데모 인증</span>
+                     </div>
+                   </div>
+                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                     <button class="btn btn-xs" data-action="open-change-my-pw-modal">비밀번호 변경</button>
+                     <button class="btn btn-xs btn-danger-outline" data-action="auth-logout">로그아웃 / 계정 전환</button>
+                   </div>
+                 </div>
+               </section>`
+            : ''
+        }
         <section class="panel" style="padding:16px 18px;">
           <h3 style="margin:0 0 12px;font-size:15px;font-weight:800;">병원 운영 · 병목 SLA · 근무 추천 기준</h3>
           <div style="display:flex;flex-direction:column;gap:12px;">

@@ -1,4 +1,9 @@
-import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.7.0';
+import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.8.0';
+import {
+  getCategoryMeta,
+  getLoggedInAccount,
+  localAuthAdapter,
+} from './auth.js?v=2.8.0';
 import {
   APP_VERSION,
   STORAGE_KEY,
@@ -42,17 +47,21 @@ import {
   serializeManualsToText,
   sortProceduresByFlow,
   syncCardStageAfterProcChange,
-} from './state.js?v=2.7.0';
-import { renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.7.0';
-import { renderAnalyticsView } from './ui-analytics.js?v=2.7.0';
+  syncStateFromAccount,
+} from './state.js?v=2.8.0';
+import { renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.8.0';
+import { renderAnalyticsView } from './ui-analytics.js?v=2.8.0';
 import {
+  renderAccountFormModalHtml,
+  renderForcePasswordChangeScreen,
   renderLeaveView,
+  renderLoginScreen,
   renderMyPageView,
   renderRecordsView,
   renderRoomsView,
   renderTvBoardView,
   renderWaterfallModalHtml,
-} from './ui-pages.js?v=2.7.0';
+} from './ui-pages.js?v=2.8.0';
 
 const IS_TV_MODE = new URLSearchParams(window.location.search).get('tv') === '1';
 let state = loadState();
@@ -513,6 +522,65 @@ function render() {
   }
 
   document.body.classList.remove('tv-mode');
+
+  // 보안 불변식 #2: 매 렌더마다 로그인 세션 · 퇴사 차단 · 최초 비밀번호 변경 강제 검증
+  const loggedAcc = getLoggedInAccount(state);
+  if (!loggedAcc || loggedAcc.status !== 'active') {
+    if (loggedAcc && loggedAcc.status !== 'active') {
+      localAuthAdapter.signOut(state, '퇴사(비활성) 처리된 계정입니다. 대표원장에게 문의해 주세요.');
+    }
+    saveState(state);
+    document.querySelector('.app-header')?.classList.add('hidden');
+    ['offline-bar', 'rx-alert-bar', 'consult-alert-bar', 'unread-chat-bar'].forEach((id) => {
+      document.getElementById(id)?.classList.add('hidden');
+    });
+    const main = document.getElementById('app-main');
+    if (main) main.innerHTML = renderLoginScreen(state);
+    return;
+  }
+
+  if (loggedAcc.mustChangePassword) {
+    saveState(state);
+    document.querySelector('.app-header')?.classList.add('hidden');
+    ['offline-bar', 'rx-alert-bar', 'consult-alert-bar', 'unread-chat-bar'].forEach((id) => {
+      document.getElementById(id)?.classList.add('hidden');
+    });
+    const main = document.getElementById('app-main');
+    if (main) main.innerHTML = renderForcePasswordChangeScreen(state, loggedAcc);
+    return;
+  }
+
+  if (loggedAcc.category === 'tv_readonly') {
+    saveState(state);
+    document.body.classList.add('tv-mode');
+    document.querySelector('.app-header')?.classList.add('hidden');
+    ['offline-bar', 'rx-alert-bar', 'consult-alert-bar', 'unread-chat-bar'].forEach((id) => {
+      document.getElementById(id)?.classList.add('hidden');
+    });
+    const main = document.getElementById('app-main');
+    if (main) {
+      main.innerHTML = `
+        <div style="position:fixed;top:10px;right:12px;z-index:500;">
+          <button class="btn btn-xs" data-action="auth-logout" style="opacity:0.85;">📺 TV 로그아웃</button>
+        </div>
+        ${renderTvBoardView(state)}
+      `;
+    }
+    return;
+  }
+
+  document.querySelector('.app-header')?.classList.remove('hidden');
+  syncStateFromAccount(state);
+
+  const authPill = document.getElementById('auth-account-pill');
+  if (authPill) {
+    authPill.textContent = `${loggedAcc.name} (${getCategoryMeta(loggedAcc.category).label})`;
+  }
+  const roleSimWrap = document.getElementById('role-sim-wrap');
+  if (roleSimWrap) {
+    roleSimWrap.classList.toggle('hidden', loggedAcc.category !== 'admin');
+  }
+
   const offline = isOfflineLocked(state);
   if (!offline) {
     state.lastSyncMin = state.simMinutes;
@@ -521,7 +589,8 @@ function render() {
 
   document.getElementById('app-version').textContent = APP_VERSION;
   document.getElementById('sim-clock').textContent = fmtMin(state.simMinutes);
-  document.getElementById('role-switcher').value = state.currentPersona;
+  const switcher = document.getElementById('role-switcher');
+  if (switcher && loggedAcc.category === 'admin') switcher.value = state.currentPersona;
 
   const offlineBar = document.getElementById('offline-bar');
   const simOfflineBtn = document.getElementById('btn-sim-offline');
@@ -3776,10 +3845,220 @@ document.addEventListener('click', (e) => {
       render();
       break;
     case 'switch-settings-tab':
-      if (el.dataset.tab === 'master' && !state.isAdmin) break;
+      if (el.dataset.tab === 'master' && !getRoleCaps(state).canSeeAdminMaster) break;
+      if (el.dataset.tab === 'accounts' && !getRoleCaps(state).canManageAccounts) break;
       state.ui.settingsTab = el.dataset.tab;
       render();
       break;
+
+    // v2.8.0: 로그인 · 비밀번호 · 계정/권한 관리 (authAdapter)
+    case 'auth-fill-demo': {
+      const idEl = document.getElementById('login-id');
+      const pwEl = document.getElementById('login-pw');
+      if (idEl) idEl.value = el.dataset.loginId || '';
+      if (pwEl) pwEl.value = '123456';
+      pwEl?.focus();
+      break;
+    }
+    case 'auth-submit-login': {
+      const loginId = document.getElementById('login-id')?.value || '';
+      const pw = document.getElementById('login-pw')?.value || '';
+      localAuthAdapter.signIn(state, loginId, pw).then((res) => {
+        if (!res.ok) {
+          const errEl = document.getElementById('auth-login-error');
+          if (errEl) { errEl.textContent = res.error; errEl.classList.remove('hidden'); }
+          return;
+        }
+        const acc = res.account;
+        if (acc.category === 'admin') {
+          state.currentPersona = 'admin';
+          state.isAdmin = true;
+          state.currentRole = '원장';
+          state.currentUserName = acc.name;
+          state.currentDoctorId = acc.linkedDoctorId || 'doc-1';
+          state.ui.chatBg = ROLE_CHAT_BG['원장'] || 'blue';
+        } else {
+          syncStateFromAccount(state);
+        }
+        state.page = 'ops';
+        render();
+        pushToast({ title: '로그인 완료', body: `${acc.name} (${getCategoryMeta(acc.category).label}) 계정으로 로그인했습니다.`, kind: 'info' });
+      });
+      break;
+    }
+    case 'auth-logout':
+      localAuthAdapter.signOut(state, '');
+      closeModal();
+      render();
+      break;
+    case 'auth-submit-force-pw': {
+      const curPw = document.getElementById('force-pw-cur')?.value || '';
+      const nextPw = document.getElementById('force-pw-next')?.value || '';
+      const confirmPw = document.getElementById('force-pw-confirm')?.value || '';
+      const errEl = document.getElementById('force-pw-error');
+      const showErr = (msg) => {
+        if (errEl) { errEl.textContent = msg; errEl.classList.remove('hidden'); }
+      };
+      if (nextPw !== confirmPw) { showErr('새 비밀번호와 확인이 일치하지 않습니다.'); break; }
+      const acc = getLoggedInAccount(state);
+      if (!acc) break;
+      localAuthAdapter.changePassword(state, acc.id, curPw, nextPw).then((res) => {
+        if (!res.ok) { showErr(res.error); return; }
+        appendAuditLog(state, 'password_change', acc.id, '최초 비밀번호 변경 완료');
+        render();
+        pushToast({ title: '비밀번호 변경 완료', body: '새 비밀번호가 저장되었습니다.', kind: 'info' });
+      });
+      break;
+    }
+    case 'open-change-my-pw-modal': {
+      const acc = getLoggedInAccount(state);
+      if (!acc) break;
+      openModal(`
+        <div class="modal-head">
+          <div class="modal-title">내 비밀번호 변경 — ${esc(acc.name)} (${esc(acc.loginId)})</div>
+          <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div><div class="field-label"><span>현재 비밀번호</span></div><input id="my-pw-cur" type="password" class="input" /></div>
+          <div><div class="field-label"><span>새 비밀번호 (6자 이상)</span></div><input id="my-pw-next" type="password" class="input" /></div>
+          <div><div class="field-label"><span>새 비밀번호 확인</span></div><input id="my-pw-confirm" type="password" class="input" /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:12px;">
+          <button class="btn" data-action="close-modal">취소</button>
+          <button class="btn btn-primary" data-action="submit-change-my-pw">변경 저장</button>
+        </div>
+      `);
+      break;
+    }
+    case 'submit-change-my-pw': {
+      const acc = getLoggedInAccount(state);
+      if (!acc) break;
+      const curPw = document.getElementById('my-pw-cur')?.value || '';
+      const nextPw = document.getElementById('my-pw-next')?.value || '';
+      const confirmPw = document.getElementById('my-pw-confirm')?.value || '';
+      if (nextPw !== confirmPw) {
+        pushToast({ title: '비밀번호 확인', body: '새 비밀번호와 확인이 일치하지 않습니다.', kind: 'warn' });
+        break;
+      }
+      localAuthAdapter.changePassword(state, acc.id, curPw, nextPw).then((res) => {
+        if (!res.ok) { pushToast({ title: '변경 실패', body: res.error, kind: 'danger' }); return; }
+        appendAuditLog(state, 'password_change', acc.id, '본인 비밀번호 변경');
+        closeModal();
+        render();
+        pushToast({ title: '비밀번호 변경 완료', body: '새 비밀번호로 저장되었습니다.', kind: 'info' });
+      });
+      break;
+    }
+    case 'open-create-account-modal':
+      if (!getRoleCaps(state).canManageAccounts) break;
+      openModal(renderAccountFormModalHtml(state, null, 'coord'));
+      break;
+    case 'open-edit-account-modal': {
+      if (!getRoleCaps(state).canManageAccounts) break;
+      const target = (state.auth?.accounts || []).find((a) => a.id === el.dataset.accId);
+      if (!target) break;
+      openModal(renderAccountFormModalHtml(state, target, target.category));
+      break;
+    }
+    case 'gen-acc-temp-pw': {
+      const inp = document.getElementById('acc-form-temp-pw') || document.getElementById('reset-pw-input');
+      if (inp) {
+        const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+        let out = '';
+        for (let i = 0; i < 8; i++) out += chars[Math.floor(Math.random() * chars.length)];
+        inp.value = out;
+      }
+      break;
+    }
+    case 'submit-create-account': {
+      const actor = getLoggedInAccount(state);
+      const loginId = document.getElementById('acc-form-login-id')?.value || '';
+      const name = document.getElementById('acc-form-name')?.value || '';
+      const category = document.getElementById('acc-form-category')?.value || 'coord';
+      const linkedDoctorId = document.getElementById('acc-form-doctor')?.value || '';
+      const tempPassword = document.getElementById('acc-form-temp-pw')?.value || '';
+      const mustChangePassword = Boolean(document.getElementById('acc-form-must-change')?.checked);
+      const permOverrides = {};
+      document.querySelectorAll('[data-acc-perm]').forEach((cb) => { permOverrides[cb.dataset.accPerm] = cb.checked; });
+      localAuthAdapter.createAccount(state, actor, { loginId, name, category, linkedDoctorId, tempPassword, mustChangePassword, permOverrides }).then((res) => {
+        if (!res.ok) { pushToast({ title: '계정 생성 실패', body: res.error, kind: 'danger' }); return; }
+        appendAuditLog(state, 'account_create', res.account.id, `${res.account.loginId} (${getCategoryMeta(res.account.category).label}) 계정 생성`);
+        closeModal();
+        render();
+        pushToast({ title: '계정 생성 완료', body: `${res.account.name} (${res.account.loginId}) 계정이 생성되었습니다.`, kind: 'info' });
+      });
+      break;
+    }
+    case 'submit-edit-account': {
+      const actor = getLoggedInAccount(state);
+      const editId = el.dataset.editId || '';
+      const name = document.getElementById('acc-form-name')?.value || '';
+      const category = document.getElementById('acc-form-category')?.value || 'coord';
+      const linkedDoctorId = document.getElementById('acc-form-doctor')?.value || '';
+      const permOverrides = {};
+      document.querySelectorAll('[data-acc-perm]').forEach((cb) => { permOverrides[cb.dataset.accPerm] = cb.checked; });
+      const res = localAuthAdapter.updateAccount(state, actor, editId, { name, category, linkedDoctorId, permOverrides });
+      if (!res.ok) { pushToast({ title: '수정 실패', body: res.error, kind: 'danger' }); break; }
+      appendAuditLog(state, 'account_update', res.account.id, `${res.account.loginId} 카테고리(${getCategoryMeta(res.account.category).label})·권한 수정`);
+      closeModal();
+      render();
+      pushToast({ title: '권한·정보 저장', body: `${res.account.name} 계정 설정이 반영되었습니다.`, kind: 'info' });
+      break;
+    }
+    case 'open-reset-pw-modal': {
+      if (!getRoleCaps(state).canManageAccounts) break;
+      const target = (state.auth?.accounts || []).find((a) => a.id === el.dataset.accId);
+      if (!target) break;
+      openModal(`
+        <div class="modal-head">
+          <div class="modal-title">비밀번호 초기화 — ${esc(target.name)} (${esc(target.loginId)})</div>
+          <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
+        </div>
+        <div style="font-size:12px;color:var(--ink-secondary);margin-bottom:8px;">
+          임시 비밀번호를 발급하면 다음 로그인 시 <strong>새 비밀번호 변경이 강제</strong>됩니다.
+        </div>
+        <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;">
+          <div>
+            <div class="field-label"><span>새 임시 비밀번호 (6자 이상)</span></div>
+            <input id="reset-pw-input" type="text" class="input num" value="123456" />
+          </div>
+          <button type="button" class="btn btn-sm" data-action="gen-acc-temp-pw">랜덤 생성</button>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:12px;">
+          <button class="btn" data-action="close-modal">취소</button>
+          <button class="btn btn-primary" data-action="submit-reset-pw" data-acc-id="${esc(target.id)}">초기화 적용</button>
+        </div>
+      `);
+      break;
+    }
+    case 'submit-reset-pw': {
+      const actor = getLoggedInAccount(state);
+      const targetId = el.dataset.accId || '';
+      const tempPw = document.getElementById('reset-pw-input')?.value || '';
+      localAuthAdapter.resetPassword(state, actor, targetId, tempPw).then((res) => {
+        if (!res.ok) { pushToast({ title: '초기화 실패', body: res.error, kind: 'danger' }); return; }
+        appendAuditLog(state, 'password_reset', res.account.id, `${res.account.loginId} 임시 비밀번호 초기화`);
+        closeModal();
+        render();
+        pushToast({ title: '비밀번호 초기화 완료', body: `${res.account.name} 계정의 임시 비밀번호가 발급되었습니다.`, kind: 'info' });
+      });
+      break;
+    }
+    case 'toggle-account-status': {
+      const actor = getLoggedInAccount(state);
+      const targetId = el.dataset.accId || '';
+      const nextStatus = el.dataset.nextStatus === 'retired' ? 'retired' : 'active';
+      const res = localAuthAdapter.setAccountStatus(state, actor, targetId, nextStatus);
+      if (!res.ok) { pushToast({ title: '상태 변경 불가', body: res.error, kind: 'danger' }); break; }
+      appendAuditLog(state, 'account_status', res.account.id, `${res.account.loginId} 상태 → ${nextStatus === 'retired' ? '퇴사 차단' : '재활성화'}`);
+      render();
+      pushToast({
+        title: nextStatus === 'retired' ? '퇴사 차단 완료' : '계정 재활성화',
+        body: `${res.account.name} (${res.account.loginId}) 계정이 ${nextStatus === 'retired' ? '즉시 차단' : '활성화'}되었습니다.`,
+        kind: nextStatus === 'retired' ? 'warn' : 'info',
+      });
+      break;
+    }
     case 'leave-role-filter':
       state.ui.leaveRoleFilter = el.dataset.role;
       render();
@@ -4904,6 +5183,26 @@ document.addEventListener('change', (e) => {
     if (draft.procedures[idx]) draft.procedures[idx].sleep = el.checked;
     return;
   }
+  if (el.dataset.action === 'change-acc-form-category') {
+    const editId = el.dataset.editId || '';
+    const editAcc = editId ? (state.auth?.accounts || []).find((a) => a.id === editId) : null;
+    const prevLoginId = document.getElementById('acc-form-login-id')?.value || '';
+    const prevName = document.getElementById('acc-form-name')?.value || '';
+    const prevTempPw = document.getElementById('acc-form-temp-pw')?.value || '123456';
+    const prevMust = document.getElementById('acc-form-must-change')?.checked ?? true;
+    openModal(renderAccountFormModalHtml(state, editAcc, el.value));
+    if (!editAcc) {
+      const idEl = document.getElementById('acc-form-login-id');
+      const pwEl = document.getElementById('acc-form-temp-pw');
+      const mcEl = document.getElementById('acc-form-must-change');
+      if (idEl) idEl.value = prevLoginId;
+      if (pwEl) pwEl.value = prevTempPw;
+      if (mcEl) mcEl.checked = prevMust;
+    }
+    const nameEl = document.getElementById('acc-form-name');
+    if (nameEl && prevName) nameEl.value = prevName;
+    return;
+  }
   if (el.dataset.action === 'change-chat-room') { state.chat.activeRoomId = el.value; render(); return; }
   if (el.dataset.action === 'select-part') { state.ui.partFilter = el.value; render(); return; }
   if (el.dataset.action === 'toggle-my-only') { state.ui.myOnly = el.checked; render(); return; }
@@ -5043,6 +5342,16 @@ async function checkForUpdate() {
   }
 }
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.target?.id === 'login-pw' || e.target?.id === 'login-id')) {
+    e.preventDefault();
+    document.querySelector('[data-action="auth-submit-login"]')?.click();
+    return;
+  }
+  if (e.key === 'Enter' && e.target?.id === 'force-pw-confirm') {
+    e.preventDefault();
+    document.querySelector('[data-action="auth-submit-force-pw"]')?.click();
+    return;
+  }
   if (e.key === 'Enter' && e.target?.id === 'modal-outtime') {
     e.preventDefault();
     const cardId = e.target.dataset.cardId;
@@ -5066,7 +5375,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-const APP_FILES = ['./', './index.html', './styles.css?v=2.7.0', './manifest.webmanifest', ...['app', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.7.0`)];
+const APP_FILES = ['./', './index.html', './styles.css?v=2.8.0', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.8.0`)];
 document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
   e.currentTarget.disabled = true;
   await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));

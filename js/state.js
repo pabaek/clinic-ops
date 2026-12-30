@@ -17,9 +17,15 @@ import {
   createInitialManualsByRole,
   createInitialPersonalData,
   generateMonthDays,
-} from './data.js?v=2.7.0';
+} from './data.js?v=2.8.0';
+import {
+  createInitialAuthState,
+  getCategoryDefaultPerms,
+  getCategoryMeta,
+  getLoggedInAccount,
+} from './auth.js?v=2.8.0';
 
-export const APP_VERSION = 'v2.7.0';
+export const APP_VERSION = 'v2.8.0';
 export const STORAGE_KEY = 'clinic-ops:state:v2_6';
 const LEGACY_STORAGE_KEYS = ['clinic-ops:state:v2_5', 'clinic-ops:state:v2_4', 'clinic-ops:state:v2_3'];
 
@@ -59,7 +65,62 @@ export function getCardLocation(card) {
 }
 
 // 직군별 권한·화면 역할 정의 (상담실장 / 코디팀 / 간호팀 / 관리팀 / 원장 / 대표원장)
+export function syncStateFromAccount(state) {
+  const acc = getLoggedInAccount(state);
+  if (!acc || acc.status !== 'active') return null;
+  if (acc.category !== 'admin') {
+    const meta = getCategoryMeta(acc.category);
+    state.isAdmin = false;
+    state.currentRole = meta.role;
+    state.currentUserName = acc.name;
+    state.currentDoctorId = acc.category === 'doctor' ? (acc.linkedDoctorId || 'doc-1') : '';
+    state.currentPersona = acc.category === 'doctor' ? (acc.linkedDoctorId || 'doc-1') : acc.category;
+    state.ui.chatBg = ROLE_CHAT_BG[meta.role] || 'white';
+  }
+  return acc;
+}
+
 export function getRoleCaps(state) {
+  const acc = getLoggedInAccount(state);
+  const activeAcc = acc && acc.status === 'active' ? acc : null;
+
+  // 일반 계정(비대표원장)으로 로그인한 경우: 카테고리 기본 권한 + 대표원장이 지정한 permOverrides 엄격 적용
+  if (activeAcc && activeAcc.category !== 'admin') {
+    const meta = getCategoryMeta(activeAcc.category);
+    const isTv = Boolean(meta.readOnlyTv);
+    const base = getCategoryDefaultPerms(activeAcc.category);
+    const merged = isTv ? { ...base } : { ...base, ...(activeAcc.permOverrides || {}) };
+    const role = meta.role;
+    const isDoctor = activeAcc.category === 'doctor';
+    const isCounselor = activeAcc.category === 'head_counselor' || activeAcc.category === 'counselor';
+    const isCoord = activeAcc.category === 'coord';
+    const isNurse = activeAcc.category === 'nurse';
+    const isEsthetic = activeAcc.category === 'esthetic';
+    const isClinicalSupport = isNurse || isEsthetic;
+
+    return {
+      role,
+      isAdmin: false,
+      isDoctor,
+      isCounselor,
+      isCoord,
+      isNurse,
+      isEsthetic,
+      isClinicalSupport,
+      isTvReadOnly: isTv,
+      canManageAccounts: false, // 보안 불변식 #1: 대표원장 전용 고정
+      canSeeAdminMaster: false,
+      canSeeAnesthesiaNeglectStats: false,
+      canSeeOwnDoctorPoints: isDoctor,
+      canSeeAnesthesiaSafetyAlert: isClinicalSupport,
+      canAddProc: !isTv,
+      ...merged,
+      missionSummary: isTv
+        ? 'TV 현황판 전용 · 도면·대기 큐 읽기 전용'
+        : `${activeAcc.name} (${meta.label}) 로그인 · 계정 권한 적용 중`,
+    };
+  }
+
   const role = state.currentRole;
   const isAdmin = Boolean(state.isAdmin);
   const isDoctor = role === '원장';
@@ -78,6 +139,8 @@ export function getRoleCaps(state) {
     isNurse,
     isEsthetic,
     isClinicalSupport,
+    isTvReadOnly: false,
+    canManageAccounts: isAdmin && activeAcc?.category === 'admin',
     canRegisterEdit: isCounselor || isCoord || isClinicalSupport || isDoctor,
     canOperateDesk: isCoord || isClinicalSupport || isAdmin,
     canOperatePrep: isClinicalSupport || isAdmin,
@@ -101,7 +164,7 @@ export function getRoleCaps(state) {
     canSeeAnesthesiaSafetyAlert: isClinicalSupport || isAdmin,
     canEditManuals: isAdmin,
     missionSummary: isAdmin
-      ? '대표원장 · 전 구간 관제 · 기기 위치·전체 원장 정산·근무/OT 최종 승인'
+      ? '대표원장 · 전 구간 관제 · 계정/권한·기기 위치·전체 원장 정산·근무/OT 최종 승인'
       : isDoctor
       ? `${state.currentUserName} 시점 · 시술대기·진행중·차팅·약처방 중심`
       : isCounselor
@@ -1811,11 +1874,11 @@ export function createFreshState() {
   return {
     floorplanSchema: 'arch-v3',
     page: 'ops',
-    currentPersona: 'doc-1',
+    currentPersona: 'admin',
     currentRole: '원장',
-    currentUserName: '원장 A',
+    currentUserName: '대표원장',
     currentDoctorId: 'doc-1',
-    isAdmin: false,
+    isAdmin: true,
     liveDate: '2026-12-29',
     simMinutes: BASE_SIM_MINUTES,
     lastSyncMin: BASE_SIM_MINUTES,
@@ -1893,6 +1956,7 @@ export function createFreshState() {
       settingsTab: 'policy',
       hideCompletedEsthetic: false,
     },
+    auth: createInitialAuthState(),
     alerts: [],
     alertHistory: [],
   };
@@ -1934,6 +1998,10 @@ export function loadState() {
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : fresh.auditLogs,
       consultRequests: Array.isArray(parsed.consultRequests) ? parsed.consultRequests : [],
       alertHistory: Array.isArray(parsed.alertHistory) ? parsed.alertHistory : [],
+      auth:
+        parsed.auth && Array.isArray(parsed.auth.accounts) && parsed.auth.accounts.length > 0
+          ? { ...fresh.auth, ...parsed.auth }
+          : fresh.auth,
     };
     let schemaUpgraded = false;
     if (parsed.floorplanSchema !== 'arch-v3') {
