@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=3.1.0';
+import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=3.1.1';
 import {
   ACCOUNT_CATEGORIES,
   PERMISSION_ITEMS,
@@ -6,7 +6,7 @@ import {
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=3.1.0';
+} from './auth.js?v=3.1.1';
 import {
   APP_VERSION,
   RX_STATUS_LABELS,
@@ -31,7 +31,7 @@ import {
   getZoneFlowAndLoad,
   isOfflineLocked,
   maskPatientName,
-} from './state.js?v=3.1.0';
+} from './state.js?v=3.1.1';
 
 function esc(str) {
   return String(str ?? '')
@@ -2177,11 +2177,15 @@ export function renderLoginScreen(state) {
 
         ${
           isLive
-            ? `<div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border-light);text-align:right;">
+            ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-light);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <a class="btn btn-sm" href="./?mode=demo">🧪 체험판(견본) 둘러보기</a>
                 <button type="button" class="btn btn-xs btn-ghost" data-action="open-bootstrap-modal">최초 대표원장 계정 설정 (1회)</button>
               </div>`
             : `<div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border-light);">
-                <div style="font-size:11.5px;font-weight:700;color:var(--ink-muted);margin-bottom:6px;">체험판 빠른 계정 채우기 (클릭 시 아이디·데모 비번 자동 입력)</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                  <div style="font-size:11.5px;font-weight:700;color:var(--ink-muted);">체험판 빠른 계정 채우기 (클릭 시 아이디·데모 비번 자동 입력)</div>
+                  <a class="btn btn-xs btn-ghost" href="https://careflow-ops.web.app/">🔒 실운영 서버 로그인</a>
+                </div>
                 <div class="smart-time-chips">
                   ${accounts
                     .slice(0, 10)

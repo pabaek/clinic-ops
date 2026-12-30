@@ -1,5 +1,5 @@
 {
-  "version": "v3.1.0",
+  "version": "v3.1.1",
   "updatedAt": "2026-12-31",
-  "notes": "v3.1.0: 케어플로우(CareFlow) 브랜딩 확정 + Firebase 서울(asia-northeast3) 실운영 백엔드 구축 — Firestore Security Rules(hr_admin 분리)·Cloud Functions v2 6종(토큰 폐기 검증·트랜잭션 마지막 관리자 보호·1회용 bootstrap)·firebaseAuthAdapter/firestoreStoreAdapter 듀얼 모드(GitHub Pages 데모 / careflow-ops.web.app 실운영)"
+  "notes": "v3.1.1: 실운영 로그인 화면에 '체험판(견본) 둘러보기(?mode=demo)' 버튼 및 체험판→실운영 서버 전환 링크 추가"
 }
