@@ -27,9 +27,14 @@
     "ignore": [
       "firebase.json",
       ".firebaserc",
+      ".gitignore",
       "firestore.rules",
       "firestore.indexes.json",
+      "firebase-debug.log",
+      "firebase-debug.*.log",
       "functions/**",
+      ".git/**",
+      ".firebase/**",
       "**/.*",
       "**/node_modules/**",
       "README.md"
