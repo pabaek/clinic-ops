@@ -14,7 +14,7 @@ import {
   getOuttimeRemainMin,
   getRoleCaps,
   getTwoAxisBottlenecks,
-} from './state.js?v=2.6.12';
+} from './state.js?v=2.7.0';
 
 function esc(str) {
   return String(str ?? '')

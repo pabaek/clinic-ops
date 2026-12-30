@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.6.12';
+import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.7.0';
 import {
   CUSTOM_KINDS,
   PROC_STATUS_LABELS,
@@ -20,6 +20,7 @@ import {
   getDoctorById,
   getOuttimeRisk,
   getPrepPriorityInfo,
+  getQuickOuttimePresets,
   getRoleCaps,
   getSedationSafetyStatus,
   hasInProgressProc,
@@ -30,8 +31,9 @@ import {
   isDoctorPlanLunchNow,
   isOfflineLocked,
   isRxUrgentBlocker,
-} from './state.js?v=2.6.12';
-import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.6.12';
+  parseSmartTimeInput,
+} from './state.js?v=2.7.0';
+import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.7.0';
 
 function esc(str) {
   return String(str ?? '')
@@ -200,24 +202,39 @@ function renderChatPanel(state) {
           msgs.length === 0
             ? `<div style="color:var(--ink-muted);text-align:center;padding:24px 0;font-size:12px;">표시할 메시지가 없습니다.</div>`
             : msgs
-                .map(
-                  (m) => `
-                <div class="chat-msg">
-                  <div class="chat-msg-head">
-                    <span class="chat-sender">${esc(m.sender)}</span>
-                    <span class="chat-role-badge">${esc(m.role)}</span>
-                    <span class="chat-time num">${esc(m.time)}</span>
-                  </div>
-                  <div class="chat-bubble bg-${esc(m.bg || 'white')}">
-                    ${m.replyTo ? `<div class="chat-quote"><strong>${esc(m.replyTo.sender)}에게 답장</strong><br/>${esc(m.replyTo.text)}</div>` : ''}
-                    ${esc(m.text)}
-                  </div>
-                  <div class="chat-actions">
-                    <button data-action="reply-chat" data-msg-id="${esc(m.id)}">답장</button>
+                .map((m, idx) => {
+                  const isMine = m.sender === state.currentUserName;
+                  const prev = idx > 0 ? msgs[idx - 1] : null;
+                  const grouped = Boolean(prev && prev.sender === m.sender && prev.time === m.time);
+                  const quoteHtml = m.replyTo
+                    ? `<button type="button" class="chat-quote chat-quote-btn" data-action="jump-chat-msg" data-msg-id="${esc(m.replyTo.msgId || '')}" data-reply-sender="${esc(m.replyTo.sender || '')}" data-reply-text="${esc((m.replyTo.text || '').slice(0, 40))}" title="원문 메시지로 이동">
+                         <span class="chat-quote-top"><strong>↩ ${esc(m.replyTo.sender)}에게 답장</strong><span class="chat-quote-jump">원문 ↗</span></span>
+                         <span class="chat-quote-text">${esc(m.replyTo.text)}</span>
+                       </button>`
+                    : '';
+                  return `
+                <div class="chat-msg ${isMine ? 'is-mine' : 'is-other'} ${grouped ? 'is-grouped' : ''}" data-chat-msg-id="${esc(m.id)}">
+                  ${
+                    grouped
+                      ? ''
+                      : `<div class="chat-msg-head">
+                           <span class="chat-sender">${esc(m.sender)}</span>
+                           <span class="chat-role-badge">${esc(m.role)}</span>
+                         </div>`
+                  }
+                  <div class="chat-bubble-row">
+                    <div class="chat-bubble bg-${esc(m.bg || 'white')}">
+                      ${quoteHtml}
+                      <div class="chat-bubble-text">${esc(m.text)}</div>
+                    </div>
+                    <div class="chat-side-meta">
+                      <span class="chat-time num">${esc(m.time)}</span>
+                      <button type="button" class="chat-reply-link" data-action="reply-chat" data-msg-id="${esc(m.id)}">답장</button>
+                    </div>
                   </div>
                 </div>
-              `
-                )
+              `;
+                })
                 .join('')
         }
       </div>
@@ -676,7 +693,20 @@ function renderRegPanel(state, draft, caps) {
           </div>
           <div>
             <div class="field-label"><span>아웃타임 (희망 퇴실)</span></div>
-            <input type="time" class="input num" value="${esc(draft.outTime)}" data-draft="outTime" />
+            <input type="text" class="input num" placeholder="1630 · 4시반 · +1시간" value="${esc(draft.outTime)}" data-draft-smart-time="outTime" autocomplete="off" />
+            ${(() => {
+              const p = parseSmartTimeInput(draft.outTime, state.simMinutes);
+              const presets = getQuickOuttimePresets(state.simMinutes).relative.slice(0, 3);
+              return `
+                <div id="draft-outtime-preview" class="smart-time-preview ${p ? 'ok' : draft.outTime ? 'err' : ''}">
+                  ${p ? `→ <strong>${esc(p.hhmm)}</strong> (${esc(p.note)})` : draft.outTime ? '형식 예: 1630, 4시반, 오후 2시 30분, +1시간' : ''}
+                </div>
+                <div class="smart-time-chips" style="margin-top:4px;">
+                  ${presets.map((pr) => `<button type="button" class="smart-time-chip" data-action="pick-draft-outtime" data-hhmm="${esc(pr.hhmm)}">${esc(pr.label)}</button>`).join('')}
+                  ${draft.outTime ? `<button type="button" class="smart-time-chip" data-action="pick-draft-outtime" data-hhmm="">지움</button>` : ''}
+                </div>
+              `;
+            })()}
           </div>
         </div>
 

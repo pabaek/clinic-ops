@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.6.12';
+import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.7.0';
 import {
   APP_VERSION,
   STORAGE_KEY,
@@ -20,6 +20,7 @@ import {
   getCardWaterfall,
   getCompatibleSwapRoles,
   getDoctorById,
+  getQuickOuttimePresets,
   getRecommendedStaffCount,
   getRoleCaps,
   getSedationSafetyStatus,
@@ -31,6 +32,7 @@ import {
   keepAsCustom,
   loadState,
   parseManualsFromText,
+  parseSmartTimeInput,
   parseTimeStr,
   parseVegasClipboardText,
   playSound,
@@ -40,9 +42,9 @@ import {
   serializeManualsToText,
   sortProceduresByFlow,
   syncCardStageAfterProcChange,
-} from './state.js?v=2.6.12';
-import { renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.6.12';
-import { renderAnalyticsView } from './ui-analytics.js?v=2.6.12';
+} from './state.js?v=2.7.0';
+import { renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.7.0';
+import { renderAnalyticsView } from './ui-analytics.js?v=2.7.0';
 import {
   renderLeaveView,
   renderMyPageView,
@@ -50,7 +52,7 @@ import {
   renderRoomsView,
   renderTvBoardView,
   renderWaterfallModalHtml,
-} from './ui-pages.js?v=2.6.12';
+} from './ui-pages.js?v=2.7.0';
 
 const IS_TV_MODE = new URLSearchParams(window.location.search).get('tv') === '1';
 let state = loadState();
@@ -645,6 +647,16 @@ function submitCardForm() {
     return;
   }
 
+  let normalizedOutTime = '';
+  if ((draft.outTime || '').trim()) {
+    const parsedOut = parseSmartTimeInput(draft.outTime, state.simMinutes);
+    if (!parsedOut) {
+      pushToast({ title: '아웃타임 형식 확인', body: '예: 1630, 4시반, 오후 2시 30분, +1시간 형태로 입력해 주세요.', kind: 'warn' });
+      return;
+    }
+    normalizedOutTime = parsedOut.hhmm;
+  }
+
   if (state.ui.editingCardId) {
     const target = state.cards.find((c) => c.id === state.ui.editingCardId);
     if (target) {
@@ -665,7 +677,7 @@ function submitCardForm() {
       target.procedures = nextProcs;
       target.requestNote = draft.requestNote.trim();
       target.designatedDoctorId = draft.designatedDoctorId;
-      target.outTime = draft.outTime;
+      target.outTime = normalizedOutTime;
       if (state.settings.enableSedation && nextProcs.some((p) => p.sleep) && !target.sedation?.enabled) {
         target.sedation = { enabled: true, fastingChecked: false, consentChecked: false, guardianChecked: false, recoveryStartMin: null, recoveryMin: 30, dischargeApprovedBy: '', dischargeApprovedAt: '' };
       }
@@ -690,7 +702,7 @@ function submitCardForm() {
     tags: draft.vip ? ['★'] : [],
     stage: startStage,
     requestNote: draft.requestNote.trim(),
-    outTime: draft.outTime,
+    outTime: normalizedOutTime,
     designatedDoctorId: draft.designatedDoctorId,
     lastDoctorId: '',
     location: '',
@@ -1413,12 +1425,50 @@ document.addEventListener('click', (e) => {
     case 'reply-chat': {
       const m = state.chat.messages.find((x) => x.id === el.dataset.msgId);
       if (m) {
-        state.ui.chatReplyTo = { sender: m.sender, text: m.text };
+        state.ui.chatReplyTo = { msgId: m.id, sender: m.sender, text: m.text };
         render();
         document.getElementById('chat-input')?.focus();
       }
       break;
     }
+    case 'jump-chat-msg': {
+      const targetId = el.dataset.msgId || '';
+      const rSender = el.dataset.replySender || '';
+      const rText = el.dataset.replyText || '';
+      let targetMsg = targetId
+        ? state.chat.messages.find((x) => x.id === targetId && x.roomId === state.chat.activeRoomId)
+        : null;
+      if (!targetMsg && (rSender || rText)) {
+        targetMsg = state.chat.messages.find(
+          (x) => x.roomId === state.chat.activeRoomId && (!rSender || x.sender === rSender) && (!rText || x.text.includes(rText))
+        );
+      }
+      if (!targetMsg) {
+        pushToast({ title: '원문 없음', body: '현재 방에서 해당 원문 메시지를 찾을 수 없습니다.', kind: 'info' });
+        break;
+      }
+      const focusTarget = () => {
+        const node = document.querySelector(`[data-chat-msg-id="${CSS.escape(targetMsg.id)}"]`);
+        if (!node) return;
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        node.classList.remove('chat-jump-flash');
+        void node.offsetWidth;
+        node.classList.add('chat-jump-flash');
+        setTimeout(() => node.classList.remove('chat-jump-flash'), 1700);
+      };
+      if (state.ui.chatSearch) {
+        state.ui.chatSearch = '';
+        render();
+        requestAnimationFrame(focusTarget);
+      } else {
+        focusTarget();
+      }
+      break;
+    }
+    case 'pick-draft-outtime':
+      draft.outTime = el.dataset.hhmm || '';
+      render();
+      break;
     case 'cancel-reply':
       state.ui.chatReplyTo = null;
       render();
@@ -2407,19 +2457,52 @@ document.addEventListener('click', (e) => {
       render();
       break;
 
-    case 'open-outtime-modal':
+    case 'open-outtime-modal': {
       if (!card) break;
+      const presets = getQuickOuttimePresets(state.simMinutes);
+      const curParsed = parseSmartTimeInput(card.outTime, state.simMinutes);
       openModal(`
         <div class="modal-head">
           <div class="modal-title">아웃타임 (희망 퇴실 시간) — #${esc(card.chartNo)} ${esc(card.name)}</div>
           <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
         </div>
-        <input id="modal-outtime" type="time" class="input num" value="${esc(card.outTime)}" />
-        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:12px;">
+        <div style="font-size:12px;color:var(--ink-muted);margin-bottom:6px;">
+          숫자·한글·상대시간 모두 자유롭게 입력 가능합니다 (예: <code>1630</code>, <code>4시반</code>, <code>오후 2시 30분</code>, <code>+1시간</code>)
+        </div>
+        <input id="modal-outtime" type="text" class="input num" placeholder="예: 1630, 4시반, 오후 2시 30분, +1시간" value="${esc(card.outTime)}" data-card-id="${esc(card.id)}" autocomplete="off" />
+        <div id="modal-outtime-preview" class="smart-time-preview ${curParsed ? 'ok' : ''}" style="margin-top:5px;">
+          ${curParsed ? `→ <strong>${esc(curParsed.hhmm)}</strong> (${esc(curParsed.note)})` : '입력하면 자동으로 24시간 형식(HH:MM)으로 변환됩니다.'}
+        </div>
+        <div style="margin-top:10px;">
+          <div style="font-size:11px;font-weight:700;color:var(--ink-muted);margin-bottom:4px;">빠른 선택 (상대 시간)</div>
+          <div class="smart-time-chips">
+            ${presets.relative.map((pr) => `<button type="button" class="smart-time-chip" data-action="pick-modal-outtime" data-card-id="${esc(card.id)}" data-hhmm="${esc(pr.hhmm)}">${esc(pr.label)} <span class="num">(${esc(pr.hhmm)})</span></button>`).join('')}
+          </div>
+          ${
+            presets.slots.length > 0
+              ? `<div style="font-size:11px;font-weight:700;color:var(--ink-muted);margin:8px 0 4px;">가까운 30분 단위</div>
+                 <div class="smart-time-chips">
+                   ${presets.slots.map((sl) => `<button type="button" class="smart-time-chip num" data-action="pick-modal-outtime" data-card-id="${esc(card.id)}" data-hhmm="${esc(sl.hhmm)}">${esc(sl.label)}</button>`).join('')}
+                 </div>`
+              : ''
+          }
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:14px;">
           <button class="btn" data-action="clear-outtime" data-card-id="${esc(card.id)}">삭제</button>
           <button class="btn btn-primary" data-action="save-outtime" data-card-id="${esc(card.id)}">저장</button>
         </div>
       `);
+      setTimeout(() => {
+        const inp = document.getElementById('modal-outtime');
+        if (inp) { inp.focus(); inp.select(); }
+      }, 20);
+      break;
+    }
+    case 'pick-modal-outtime':
+      if (!card) break;
+      card.outTime = el.dataset.hhmm || '';
+      closeModal();
+      render();
       break;
     case 'clear-outtime':
       if (!card) break;
@@ -2427,12 +2510,25 @@ document.addEventListener('click', (e) => {
       closeModal();
       render();
       break;
-    case 'save-outtime':
+    case 'save-outtime': {
       if (!card) break;
-      card.outTime = document.getElementById('modal-outtime')?.value || '';
+      const raw = (document.getElementById('modal-outtime')?.value || '').trim();
+      if (!raw) {
+        card.outTime = '';
+        closeModal();
+        render();
+        break;
+      }
+      const parsed = parseSmartTimeInput(raw, state.simMinutes);
+      if (!parsed) {
+        pushToast({ title: '시간 형식 확인', body: '예: 1630, 4시반, 오후 2시 30분, +1시간 형태로 입력해 주세요.', kind: 'warn' });
+        break;
+      }
+      card.outTime = parsed.hhmm;
       closeModal();
       render();
       break;
+    }
     case 'open-assign-doc-modal':
       if (!card) break;
       openModal(`
@@ -3385,6 +3481,11 @@ document.addEventListener('click', (e) => {
     }
 
     // 직군별 시술 · 기기 매뉴얼 (평면도 연동 + 전체 요약 + 대표원장 한 페이지 통편집 Diff & 복구)
+    case 'toggle-manual-drawer':
+      state.ui.manualDrawerOpen = !state.ui.manualDrawerOpen;
+      if (!state.ui.manualDrawerOpen) state.ui.manualFocusMode = false;
+      render();
+      break;
     case 'set-manual-view':
       state.ui.manualViewMode = el.dataset.mode === 'summary' ? 'summary' : 'detail';
       render();
@@ -3664,6 +3765,14 @@ document.addEventListener('click', (e) => {
       break;
     case 'switch-record-tab':
       state.ui.recordTab = el.dataset.tab;
+      render();
+      break;
+    case 'set-record-filter':
+      state.ui.recordFilter = el.dataset.filter || 'all';
+      render();
+      break;
+    case 'toggle-record-expand':
+      state.ui.expandedRecordId = state.ui.expandedRecordId === el.dataset.cardId ? '' : (el.dataset.cardId || '');
       render();
       break;
     case 'switch-settings-tab':
@@ -4464,6 +4573,35 @@ document.addEventListener('click', (e) => {
 // Input & Change Delegation
 document.addEventListener('input', (e) => {
   const el = e.target;
+  if (el.id === 'modal-outtime') {
+    const pv = document.getElementById('modal-outtime-preview');
+    if (pv) {
+      const raw = el.value.trim();
+      const p = parseSmartTimeInput(raw, state.simMinutes);
+      pv.className = `smart-time-preview ${p ? 'ok' : raw ? 'err' : ''}`;
+      pv.innerHTML = p
+        ? `→ <strong>${esc(p.hhmm)}</strong> (${esc(p.note)})`
+        : raw
+        ? '인식할 수 없는 형식입니다 (예: 1630, 4시반, 오후 2시 30분, +1시간)'
+        : '입력하면 자동으로 24시간 형식(HH:MM)으로 변환됩니다.';
+    }
+    return;
+  }
+  if (el.dataset.draftSmartTime === 'outTime') {
+    draft.outTime = el.value;
+    const pv = document.getElementById('draft-outtime-preview');
+    if (pv) {
+      const raw = el.value.trim();
+      const p = parseSmartTimeInput(raw, state.simMinutes);
+      pv.className = `smart-time-preview ${p ? 'ok' : raw ? 'err' : ''}`;
+      pv.innerHTML = p
+        ? `→ <strong>${esc(p.hhmm)}</strong> (${esc(p.note)})`
+        : raw
+        ? '형식 예: 1630, 4시반, 오후 2시 30분, +1시간'
+        : '';
+    }
+    return;
+  }
   if (el.dataset.draft && el.type !== 'checkbox' && el.tagName !== 'SELECT') {
     draft[el.dataset.draft] = el.value;
     return;
@@ -4904,7 +5042,31 @@ async function checkForUpdate() {
     // ignore offline
   }
 }
-const APP_FILES = ['./', './index.html', './styles.css?v=2.6.12', './manifest.webmanifest', ...['app', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.6.12`)];
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target?.id === 'modal-outtime') {
+    e.preventDefault();
+    const cardId = e.target.dataset.cardId;
+    const c = state.cards.find((x) => x.id === cardId);
+    if (!c) return;
+    const raw = e.target.value.trim();
+    if (!raw) {
+      c.outTime = '';
+      closeModal();
+      render();
+      return;
+    }
+    const parsed = parseSmartTimeInput(raw, state.simMinutes);
+    if (!parsed) {
+      pushToast({ title: '시간 형식 확인', body: '예: 1630, 4시반, 오후 2시 30분, +1시간 형태로 입력해 주세요.', kind: 'warn' });
+      return;
+    }
+    c.outTime = parsed.hhmm;
+    closeModal();
+    render();
+  }
+});
+
+const APP_FILES = ['./', './index.html', './styles.css?v=2.7.0', './manifest.webmanifest', ...['app', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.7.0`)];
 document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
   e.currentTarget.disabled = true;
   await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));

@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=2.6.12';
+import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=2.7.0';
 import {
   APP_VERSION,
   RX_STATUS_LABELS,
@@ -22,7 +22,7 @@ import {
   getRoleCaps,
   getZoneFlowAndLoad,
   isOfflineLocked,
-} from './state.js?v=2.6.12';
+} from './state.js?v=2.7.0';
 
 function esc(str) {
   return String(str ?? '')
@@ -838,17 +838,18 @@ export function renderTvBoardView(state) {
   `;
 }
 
-// 도면 · 기기 · 직군별 시술 매뉴얼 뷰 (좌우 2단 + 매뉴얼 집중 모드 + 실물 기기 2단 큐)
+// 도면 · 기기 · 직군별 시술 매뉴얼 뷰 (기본 평면도 전체폭 + 매뉴얼 접기/펼치기 + 실물 기기 2단 큐)
 export function renderRoomsView(state, { embedded = false } = {}) {
   const caps = getRoleCaps(state);
   const s = state.settings;
   const activeRole = caps.isAdmin && state.ui.manualRoleTab ? state.ui.manualRoleTab : state.currentRole;
   const roleDoc = state.manualsByRole?.[activeRole] || { version: 1, items: [], history: [] };
   const selectedManual = roleDoc.items.find((x) => x.id === state.ui.selectedManualId) || roleDoc.items[0] || null;
+  const manualOpen = !embedded && Boolean(state.ui.manualDrawerOpen);
 
-  // 선택된 매뉴얼의 고정 방 또는 이동 구간 방(예: 레1 ↔ 레3) 모두 강조
+  // 선택된 매뉴얼의 고정 방 또는 이동 구간 방(예: 레1 ↔ 레3) 강조는 매뉴얼이 열려 있을 때만
   const highlightRoomIds = [];
-  if (!embedded && selectedManual) {
+  if (manualOpen && selectedManual) {
     if (selectedManual.mobility === 'fixed' && selectedManual.roomId) {
       highlightRoomIds.push(selectedManual.roomId);
     } else if (selectedManual.moveRange) {
@@ -856,7 +857,7 @@ export function renderRoomsView(state, { embedded = false } = {}) {
       matches.forEach((m) => { if (!highlightRoomIds.includes(m)) highlightRoomIds.push(m); });
     }
   }
-  const manualFocus = !embedded && Boolean(state.ui.manualFocusMode);
+  const manualFocus = manualOpen && Boolean(state.ui.manualFocusMode);
 
   return `
     <div>
@@ -867,7 +868,11 @@ export function renderRoomsView(state, { embedded = false } = {}) {
               ? `<div style="font-size:12px;color:var(--ink-muted);">방 클릭: 고객 상세 · 구역 변경${caps.canEditRoomDevices ? ' · <strong>기기 위치 수정</strong>' : ''}</div>`
               : `<h2 style="margin:0;font-size:17.5px;font-weight:800;">병원 평면도 · 기기 위치 · 시술 매뉴얼</h2>
                  <div style="font-size:12px;color:var(--ink-muted);">
-                   오른쪽 매뉴얼 항목을 누르면 왼쪽 평면도에서 해당 기기 위치가 강조됩니다.
+                   ${
+                     manualOpen
+                       ? '오른쪽 매뉴얼 항목을 누르면 왼쪽 평면도에서 해당 기기 위치가 강조됩니다.'
+                       : '방 클릭: 고객 상세 · 기기/구역 변경 (신규·확인용 매뉴얼은 우측 상단 매뉴얼 열기 버튼)'
+                   }
                  </div>`
           }
         </div>
@@ -875,9 +880,14 @@ export function renderRoomsView(state, { embedded = false } = {}) {
           ${
             !embedded
               ? `<button class="btn btn-xs btn-primary" data-action="open-tv-window" title="원내 직원실·원장실 모니터용 독립 실시간 현황판 창을 엽니다">📺 TV 현황판 새 창</button>
-                 <label style="font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:4px;cursor:pointer;padding:3px 8px;border-radius:6px;background:${manualFocus ? '#FEF3C7' : 'var(--bg-subtle)'};border:1px solid ${manualFocus ? '#F59E0B' : 'var(--border-light)'};">
-                   <input type="checkbox" data-action="toggle-manual-focus" ${manualFocus ? 'checked' : ''} /> 매뉴얼 집중 (환자 흐리게)
-                 </label>`
+                 <button class="btn btn-xs ${manualOpen ? 'btn-primary' : ''}" data-action="toggle-manual-drawer" title="신규·확인용 직군별 시술·기기 매뉴얼 열기/접기">📖 매뉴얼 ${manualOpen ? '접기' : `열기 (${roleDoc.items.length})`}</button>
+                 ${
+                   manualOpen
+                     ? `<label style="font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:4px;cursor:pointer;padding:3px 8px;border-radius:6px;background:${manualFocus ? 'var(--signal-amber-soft)' : 'var(--bg-subtle)'};border:1px solid ${manualFocus ? 'var(--signal-amber)' : 'var(--border-light)'};">
+                          <input type="checkbox" data-action="toggle-manual-focus" ${manualFocus ? 'checked' : ''} /> 매뉴얼 집중 (환자 흐리게)
+                        </label>`
+                     : ''
+                 }`
               : ''
           }
           <label style="font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
@@ -897,8 +907,11 @@ export function renderRoomsView(state, { embedded = false } = {}) {
       </div>
 
       ${
-        embedded
-          ? `${renderArchitecturalSvg(state, { mode: 'full' })}${renderDeviceQueuePanel(state)}`
+        embedded || !manualOpen
+          ? `<div>
+               ${renderArchitecturalSvg(state, { mode: 'full' })}
+               ${renderDeviceQueuePanel(state)}
+             </div>`
           : `<div class="rooms-manual-layout">
                <div>
                  ${renderArchitecturalSvg(state, { highlightRoomIds, highlightLabel: selectedManual?.name || '', manualFocus, mode: 'full' })}
@@ -944,6 +957,7 @@ function renderRoleManualsSection(state, caps, activeRole, roleDoc, selectedManu
               : ''
           }
           <button class="btn btn-xs" data-action="copy-manual-summary" data-role="${esc(activeRole)}">요약 복사</button>
+          <button class="btn btn-xs btn-ghost" data-action="toggle-manual-drawer" title="매뉴얼 접기">✕ 접기</button>
         </div>
       </div>
 
@@ -1018,7 +1032,11 @@ export function renderRecordsView(state) {
   const canSeePointsTab = caps.canSeeAllDoctorPoints || caps.canSeeOwnDoctorPoints;
   const tab = canSeePointsTab ? (state.ui.recordTab || 'points') : 'followup';
   const q = (state.ui.recordSearch || '').trim().toLowerCase();
+  const rFilter = state.ui.recordFilter || 'all';
+  const expandedId = state.ui.expandedRecordId || '';
+  const showAnestNeglect = caps.canSeeAnesthesiaNeglectStats;
   const valid = state.cards.filter((c) => c.stage !== 'cancelled');
+  const wfColors = { care: '#0B8A80', wait: '#D97706', neglect: '#DC2626' };
 
   const visibleDoctors = caps.canSeeAllDoctorPoints
     ? state.doctors
@@ -1034,12 +1052,47 @@ export function renderRecordsView(state) {
       }
     }
     const pts = Math.round(items.reduce((s, x) => s + (x.proc.needsCheck || x.proc.noPoints ? 0 : Number(x.proc.points) || 0), 0) * 100) / 100;
-    return { doc: d, items, pts };
+    const durList = items
+      .filter((x) => x.proc.startMin != null && x.proc.endMin != null && x.proc.endMin > x.proc.startMin)
+      .map((x) => x.proc.endMin - x.proc.startMin);
+    const avgMin = durList.length > 0 ? Math.round(durList.reduce((a, b) => a + b, 0) / durList.length) : null;
+    const byPart = {};
+    for (const { proc } of items) {
+      const k = proc.part || '기타';
+      if (!byPart[k]) byPart[k] = { count: 0, pts: 0 };
+      byPart[k].count += 1;
+      byPart[k].pts = Math.round((byPart[k].pts + (proc.needsCheck || proc.noPoints ? 0 : Number(proc.points) || 0)) * 100) / 100;
+    }
+    return { doc: d, items, pts, avgMin, byPart };
   });
 
-  const followupCards = valid
+  const allFollowup = valid
     .filter((c) => c.stage === 'completed' || c.stage === 'aftercare')
-    .filter((c) => !q || `${c.chartNo} ${c.name} ${c.procedures.map((p) => p.name + p.optionLabel).join(' ')}`.toLowerCase().includes(q));
+    .map((c) => {
+      const wf = getCardWaterfall(c, state.simMinutes, state.settings, state.doctors);
+      const visibleSegs = showAnestNeglect ? wf.segs : wf.segs.filter((s) => s.label !== '마취 만료→콜 초과');
+      const disps = getCardDispositions(c);
+      const sales = (state.cosmeticSales || []).filter((s) => s.cardId === c.id && !s.cancelled);
+      const pendingClose = c.prescriptionStatus === 'needed' || Boolean(c.postPayPending) || disps.some((d) => !d.deskSettled);
+      const hasDelay = visibleSegs.some((s) => s.kind === 'neglect');
+      return { card: c, wf, visibleSegs, disps, sales, pendingClose, hasDelay };
+    });
+
+  const avgTotalMin = allFollowup.length > 0 ? Math.round(allFollowup.reduce((s, x) => s + x.wf.totalMin, 0) / allFollowup.length) : 0;
+  const avgCareMin = allFollowup.length > 0 ? Math.round(allFollowup.reduce((s, x) => s + x.wf.careMin, 0) / allFollowup.length) : 0;
+  const pendingCloseCnt = allFollowup.filter((x) => x.pendingClose).length;
+  const dispCnt = allFollowup.filter((x) => x.disps.length > 0).length;
+  const delayCnt = allFollowup.filter((x) => x.hasDelay).length;
+  const totalCosmeticAmt = allFollowup.reduce((s, x) => s + x.sales.reduce((a, b) => a + (Number(b.totalPrice) || 0), 0), 0);
+
+  const followupRows = allFollowup
+    .filter(({ card: c }) => !q || `${c.chartNo} ${c.name} ${c.procedures.map((p) => p.name + p.optionLabel).join(' ')}`.toLowerCase().includes(q))
+    .filter((x) => {
+      if (rFilter === 'pending_close') return x.pendingClose;
+      if (rFilter === 'disposition') return x.disps.length > 0;
+      if (rFilter === 'delayed') return x.hasDelay;
+      return true;
+    });
 
   return `
     <div>
@@ -1072,7 +1125,7 @@ export function renderRecordsView(state) {
             ${docSummary
               .map(
                 (ds) => `<span class="badge badge-slate num" style="font-size:13px;padding:6px 11px;">
-                  <strong>${esc(ds.doc.name)}</strong>&nbsp;${ds.pts}P <span style="color:var(--ink-muted);">(${ds.items.length}건)</span>
+                  <strong>${esc(ds.doc.name)}</strong>&nbsp;${ds.pts}P <span style="color:var(--ink-muted);">(${ds.items.length}건${ds.avgMin != null ? ` · 평균 ${ds.avgMin}분/건` : ''})</span>
                 </span>`
               )
               .join('')}
@@ -1084,10 +1137,24 @@ export function renderRecordsView(state) {
             .map(
               (ds) => `
             <section class="panel" style="padding:13px 15px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
                 <strong style="font-size:14.5px;">${esc(ds.doc.name)}</strong>
-                <span class="badge badge-esthetic num" style="font-size:12.5px;">합계 ${ds.pts}P · ${ds.items.length}건</span>
+                <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                  ${ds.avgMin != null ? `<span class="badge badge-slate num">평균 ${ds.avgMin}분/건</span>` : ''}
+                  <span class="badge badge-esthetic num" style="font-size:12.5px;">합계 ${ds.pts}P · ${ds.items.length}건</span>
+                </div>
               </div>
+              ${
+                Object.keys(ds.byPart).length > 0
+                  ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+                       ${Object.entries(ds.byPart)
+                         .map(
+                           ([part, info]) => `<span class="badge ${part === '관리' ? 'badge-esthetic' : part === '복합' ? 'badge-combo' : 'badge-nurse'} num">${esc(part)} ${info.count}건 · ${info.pts}P</span>`
+                         )
+                         .join('')}
+                     </div>`
+                  : ''
+              }
               ${
                 ds.items.length === 0
                   ? `<div style="font-size:12px;color:var(--ink-muted);padding:12px 0;">완료된 시술이 없습니다.</div>`
@@ -1095,16 +1162,17 @@ export function renderRecordsView(state) {
                       <thead><tr><th>고객</th><th>시술</th><th>시술 시각</th><th>포인트</th></tr></thead>
                       <tbody>
                         ${ds.items
-                          .map(
-                            ({ card, proc }) => `
+                          .map(({ card, proc }) => {
+                            const dur = proc.startMin != null && proc.endMin != null && proc.endMin > proc.startMin ? ` (${proc.endMin - proc.startMin}분)` : '';
+                            return `
                           <tr style="cursor:pointer;" data-action="open-waterfall-modal" data-card-id="${esc(card.id)}">
                             <td><strong>#${esc(card.chartNo)}</strong> ${esc(card.name)}</td>
                             <td>${esc(proc.name)} (${esc(proc.optionLabel)})</td>
-                            <td class="num">${fmtMin(proc.startMin)}~${fmtMin(proc.endMin)}</td>
+                            <td class="num">${fmtMin(proc.startMin)}~${fmtMin(proc.endMin)}<span style="color:var(--ink-muted);font-size:11px;">${dur}</span></td>
                             <td class="num"><strong>${proc.points}P</strong></td>
                           </tr>
-                        `
-                          )
+                        `;
+                          })
                           .join('')}
                       </tbody>
                     </table>`
@@ -1116,6 +1184,22 @@ export function renderRecordsView(state) {
         </div>
       `
           : `
+        <section class="panel record-summary-strip">
+          <div class="record-kpi-row">
+            <span class="badge badge-slate num">완료·후관리 <strong>${allFollowup.length}명</strong></span>
+            <span class="badge badge-esthetic num">평균 체류 <strong>${avgTotalMin}분</strong> (케어 ${avgCareMin}분)</span>
+            ${pendingCloseCnt > 0 ? `<span class="badge badge-rose num">처방·정산 미완료 <strong>${pendingCloseCnt}건</strong></span>` : `<span class="badge badge-slate">처방·정산 모두 완료</span>`}
+            ${dispCnt > 0 ? `<span class="badge badge-amber num">이월·부분취소 <strong>${dispCnt}건</strong></span>` : ''}
+            ${totalCosmeticAmt > 0 ? `<span class="badge badge-combo num">홈케어 판매 <strong>${fmtPrice(totalCosmeticAmt)}</strong></span>` : ''}
+          </div>
+          <div class="record-filter-row">
+            <button class="chip ${rFilter === 'all' ? 'active' : ''}" data-action="set-record-filter" data-filter="all">전체 (${allFollowup.length})</button>
+            <button class="chip ${rFilter === 'pending_close' ? 'active' : ''}" data-action="set-record-filter" data-filter="pending_close">처방·정산 미완료 (${pendingCloseCnt})</button>
+            <button class="chip ${rFilter === 'disposition' ? 'active' : ''}" data-action="set-record-filter" data-filter="disposition">이월·부분취소 (${dispCnt})</button>
+            <button class="chip ${rFilter === 'delayed' ? 'active' : ''}" data-action="set-record-filter" data-filter="delayed">지연 발생 (${delayCnt})</button>
+          </div>
+        </section>
+
         <section class="panel" style="padding:14px 16px;">
           <table class="data-table">
             <thead>
@@ -1123,25 +1207,39 @@ export function renderRecordsView(state) {
                 <th>차트 / 고객</th>
                 <th>상태</th>
                 <th>진행 시술 목록</th>
+                <th>여정 비율 (케어/대기)</th>
                 <th>처방 · 수납</th>
                 <th>내원 → 완료</th>
-                <th>고객 총 체류</th>
+                <th>총 체류</th>
                 <th>완료 메모</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              ${followupCards
-                .map((c) => {
-                  const wf = getCardWaterfall(c, state.simMinutes, state.settings);
-                  const disps = getCardDispositions(c);
-                  return `
-                    <tr>
-                      <td><strong>#${esc(c.chartNo)} ${esc(c.name)}</strong></td>
+              ${
+                followupRows.length === 0
+                  ? `<tr><td colspan="9" style="text-align:center;color:var(--ink-muted);padding:18px;">조건에 맞는 기록이 없습니다.</td></tr>`
+                  : followupRows
+                      .map(({ card: c, wf, visibleSegs, disps, sales }) => {
+                        const isExpanded = expandedId === c.id;
+                        const totalSeg = Math.max(1, visibleSegs.reduce((s, x) => s + x.min, 0));
+                        const docs = [...new Set(activeProcs(c).map((p) => getDoctorById(state.doctors, p.doctorId)?.name).filter(Boolean))];
+                        return `
+                    <tr class="record-main-row ${isExpanded ? 'is-expanded' : ''}" data-action="toggle-record-expand" data-card-id="${esc(c.id)}" style="cursor:pointer;">
+                      <td><strong>#${esc(c.chartNo)} ${esc(c.name)}</strong>${docs.length ? `<div style="font-size:10.5px;color:var(--ink-muted);">${esc(docs.join(', '))}</div>` : ''}</td>
                       <td><span class="badge badge-slate">${esc(getCardStageBadge(c))}</span></td>
                       <td>
                         ${esc(activeProcs(c).map((p) => `${p.name}(${p.optionLabel})`).join(' + ') || '-')}
                         ${disps.map((d) => `<span class="badge ${d.disposition === 'deferred' ? 'badge-amber' : 'badge-rose'}" style="margin-left:3px;">${d.disposition === 'deferred' ? '이월' : '부분취소'}: ${esc(d.name)}</span>`).join('')}
+                        ${sales.length > 0 ? `<span class="badge badge-combo" style="margin-left:3px;">홈케어 ${sales.length}건</span>` : ''}
+                      </td>
+                      <td style="min-width:130px;">
+                        <div class="wf-mini-bar" title="케어 ${wf.careMin}분 / 대기 ${wf.waitMin}분${showAnestNeglect && wf.neglectMin ? ` / 지연 ${wf.neglectMin}분` : ''}">
+                          ${visibleSegs
+                            .map((seg) => `<span class="wf-mini-seg" style="width:${Math.max(5, Math.round((seg.min / totalSeg) * 100))}%;background:${wfColors[seg.kind]};" title="${esc(seg.label)}: ${seg.min}분"></span>`)
+                            .join('')}
+                        </div>
+                        <div style="font-size:10.5px;color:var(--ink-muted);margin-top:2px;" class="num">케어 ${wf.careMin}m · 대기 ${wf.waitMin}m${showAnestNeglect && wf.neglectMin ? ` · 지연 ${wf.neglectMin}m` : ''}</div>
                       </td>
                       <td>
                         <span class="badge ${c.prescriptionStatus === 'needed' ? 'badge-rose' : c.prescriptionStatus === 'entered' ? 'badge-amber' : 'badge-slate'}">${RX_STATUS_LABELS[c.prescriptionStatus]}</span>
@@ -1150,11 +1248,65 @@ export function renderRecordsView(state) {
                       <td class="num">${fmtMin(c.timestamps?.arrivedMin ?? c.timestamps?.registeredMin)} → ${fmtMin(c.timestamps?.completedMin)}</td>
                       <td class="num"><strong>${wf.totalMin}분</strong></td>
                       <td style="font-size:12px;color:var(--ink-secondary);">${esc(c.completedMemo || c.chartMemo || '-')}</td>
-                      <td><button class="btn btn-xs" data-action="open-waterfall-modal" data-card-id="${esc(c.id)}">타임라인</button></td>
+                      <td style="white-space:nowrap;">
+                        <button class="btn btn-xs" data-action="toggle-record-expand" data-card-id="${esc(c.id)}">${isExpanded ? '접기 ▴' : '상세 ▾'}</button>
+                        <button class="btn btn-xs btn-ghost" data-action="open-waterfall-modal" data-card-id="${esc(c.id)}" title="큰 모달로 보기">⤢</button>
+                      </td>
                     </tr>
+                    ${
+                      isExpanded
+                        ? `<tr class="record-expand-row">
+                             <td colspan="9">
+                               <div class="record-expand-box">
+                                 <div class="record-expand-col">
+                                   <div class="record-expand-title">단계별 타임라인 (시술·관리 상세)</div>
+                                   <div class="record-seg-list">
+                                     ${visibleSegs
+                                       .map(
+                                         (seg) => `
+                                       <div class="record-seg-item">
+                                         <span class="record-seg-dot" style="background:${wfColors[seg.kind]};"></span>
+                                         <span class="record-seg-label">${esc(seg.label)}</span>
+                                         ${seg.timeRange ? `<span class="record-seg-time num">${esc(seg.timeRange)}</span>` : ''}
+                                         <strong class="num">${seg.min}분</strong>
+                                       </div>
+                                     `
+                                       )
+                                       .join('')}
+                                   </div>
+                                 </div>
+                                 <div class="record-expand-col">
+                                   <div class="record-expand-title">진료 · 정산 · 메모 상세</div>
+                                   <div class="record-detail-meta">
+                                     <div><strong>최종 위치:</strong> ${esc(getCardLocation(c) || '미배정')}${c.outTime ? ` · <strong>아웃타임:</strong> <span class="num">${esc(c.outTime)}</span>` : ''}</div>
+                                     ${c.chartMemo ? `<div><strong>원장 차팅:</strong> ${esc(c.chartMemo)}</div>` : ''}
+                                     ${c.completedMemo ? `<div><strong>완료 메모:</strong> ${esc(c.completedMemo)}</div>` : ''}
+                                     ${
+                                       disps.length > 0
+                                         ? `<div><strong>이월·부분취소:</strong> ${disps.map((d) => `${d.disposition === 'deferred' ? '이월' : '부분취소'} ${esc(d.name)}(${esc(d.dispositionReason || '사유 미기재')}${d.deskSettled ? ' · 정산완료' : ' · 정산미확인'})`).join(' / ')}</div>`
+                                         : ''
+                                     }
+                                     ${
+                                       sales.length > 0
+                                         ? `<div><strong>홈케어 판매:</strong> ${sales.map((s) => `${esc(s.itemName)} ×${s.qty} (${fmtPrice(s.totalPrice)})`).join(', ')}</div>`
+                                         : ''
+                                     }
+                                     ${
+                                       (c.comments || []).length > 0
+                                         ? `<div><strong>직원 코멘트:</strong> ${(c.comments || []).slice(-3).map((cm) => `[${esc(cm.author)}] ${esc(cm.text)}`).join(' · ')}</div>`
+                                         : ''
+                                     }
+                                   </div>
+                                 </div>
+                               </div>
+                             </td>
+                           </tr>`
+                        : ''
+                    }
                   `;
-                })
-                .join('')}
+                      })
+                      .join('')
+              }
             </tbody>
           </table>
         </section>
@@ -2246,7 +2398,7 @@ function renderAdminMasterSection(state) {
 export function renderWaterfallModalHtml(state, card) {
   const caps = getRoleCaps(state);
   const showAnestNeglect = caps.canSeeAnesthesiaNeglectStats;
-  const wf = getCardWaterfall(card, state.simMinutes, state.settings);
+  const wf = getCardWaterfall(card, state.simMinutes, state.settings, state.doctors);
   const visibleSegs = showAnestNeglect ? wf.segs : wf.segs.filter((s) => s.label !== '마취 만료→콜 초과');
   const an = getAnesthesiaStatus(card, state.simMinutes);
   const cd = getCardCallDelayMin(card, state.simMinutes);
@@ -2276,13 +2428,14 @@ export function renderWaterfallModalHtml(state, card) {
     </div>
 
     <table class="data-table" style="margin-top:10px;">
-      <thead><tr><th>구간</th><th>분류</th><th>소요</th></tr></thead>
+      <thead><tr><th>구간 (시술·관리 상세)</th><th>시각</th><th>분류</th><th>소요</th></tr></thead>
       <tbody>
         ${visibleSegs
           .map(
             (s) => `
           <tr>
             <td>${esc(s.label)}</td>
+            <td class="num" style="color:var(--ink-muted);font-size:11.5px;">${esc(s.timeRange || '-')}</td>
             <td><span class="badge ${s.kind === 'care' ? 'badge-esthetic' : s.kind === 'wait' ? 'badge-amber' : 'badge-rose'}">${s.kind === 'care' ? '케어' : s.kind === 'wait' ? '대기' : '지연'}</span></td>
             <td class="num"><strong>${s.min}분</strong></td>
           </tr>

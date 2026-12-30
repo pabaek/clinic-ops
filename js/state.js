@@ -17,9 +17,9 @@ import {
   createInitialManualsByRole,
   createInitialPersonalData,
   generateMonthDays,
-} from './data.js?v=2.6.12';
+} from './data.js?v=2.7.0';
 
-export const APP_VERSION = 'v2.6.12';
+export const APP_VERSION = 'v2.7.0';
 export const STORAGE_KEY = 'clinic-ops:state:v2_6';
 const LEGACY_STORAGE_KEYS = ['clinic-ops:state:v2_5', 'clinic-ops:state:v2_4', 'clinic-ops:state:v2_3'];
 
@@ -704,25 +704,26 @@ export function getOuttimeRisk(card, simMinutes, settings = DEFAULT_SETTINGS) {
   return { level: 'ok', remainMin, neededMin, label, reason: '' };
 }
 
-export function getCardWaterfall(card, simMinutes, settings = DEFAULT_SETTINGS) {
+export function getCardWaterfall(card, simMinutes, settings = DEFAULT_SETTINGS, doctors = []) {
   const t = card.timestamps || {};
   const endMin = t.completedMin ?? simMinutes;
   const startRef = t.arrivedMin ?? t.registeredMin ?? endMin;
   const totalMin = Math.max(1, endMin - startRef);
 
   const segs = [];
-  const push = (label, min, kind) => {
-    if (min > 0) segs.push({ label, min: Math.round(min), kind });
+  const push = (label, min, kind, timeRange = '') => {
+    if (min > 0) segs.push({ label, min: Math.round(min), kind, timeRange });
   };
 
   if (t.arrivedMin != null && t.consultStartMin != null) {
-    push('접수→상담 대기', Math.max(0, t.consultStartMin - t.arrivedMin), 'wait');
+    push('접수→상담 대기', Math.max(0, t.consultStartMin - t.arrivedMin), 'wait', `${fmtMin(t.arrivedMin)}~${fmtMin(t.consultStartMin)}`);
   }
   if (t.consultStartMin != null && t.registeredMin != null) {
-    push('상담·수납', Math.max(0, t.registeredMin - t.consultStartMin), 'care');
+    push('상담·수납', Math.max(0, t.registeredMin - t.consultStartMin), 'care', `${fmtMin(t.consultStartMin)}~${fmtMin(t.registeredMin)}`);
   }
   if (t.registeredMin != null && (t.cleansedMin ?? t.prepStartMin) != null) {
-    push('등록→세안·준비 대기', Math.max(0, (t.cleansedMin ?? t.prepStartMin) - t.registeredMin), 'wait');
+    const prepRef = t.cleansedMin ?? t.prepStartMin;
+    push('등록→세안·준비 대기', Math.max(0, prepRef - t.registeredMin), 'wait', `${fmtMin(t.registeredMin)}~${fmtMin(prepRef)}`);
   }
 
   const a = card.anesthesia;
@@ -731,8 +732,9 @@ export function getCardWaterfall(card, simMinutes, settings = DEFAULT_SETTINGS) 
     const finishRef = a.endPointMin ?? (a.active ? simMinutes : aEnd);
     const activeDur = Math.min(a.durationMin, Math.max(0, finishRef - a.startMin));
     const neglect = Math.max(0, finishRef - aEnd);
-    push('마취 도포', activeDur, 'care');
-    if (neglect > 0) push('마취 만료→콜 초과', neglect, 'neglect');
+    const anestMeta = [a.area, a.injection ? '주사마취' : ''].filter(Boolean).join('·');
+    push(anestMeta ? `마취 도포 (${anestMeta})` : '마취 도포', activeDur, 'care', `${fmtMin(a.startMin)}~${fmtMin(Math.min(finishRef, aEnd))}`);
+    if (neglect > 0) push('마취 만료→콜 초과', neglect, 'neglect', `${fmtMin(aEnd)}~${fmtMin(finishRef)}`);
   }
 
   const callDelay = getCardCallDelayMin(card, simMinutes);
@@ -740,14 +742,22 @@ export function getCardWaterfall(card, simMinutes, settings = DEFAULT_SETTINGS) 
     push('원장 콜→시술 시작 대기', callDelay, callDelay >= settings.slaCallToStartMin ? 'neglect' : 'wait');
   }
 
-  let totalProcCare = 0;
-  for (const p of activeProcs(card)) {
-    if (p.startMin != null) {
+  const startedProcs = activeProcs(card)
+    .filter((p) => p.startMin != null)
+    .sort((x, y) => x.startMin - y.startMin);
+  if (startedProcs.length > 0) {
+    for (const p of startedProcs) {
       const pEnd = p.endMin ?? (p.status === 'in_progress' ? simMinutes : p.startMin);
-      totalProcCare += Math.max(0, pEnd - p.startMin);
+      const dur = Math.max(0, pEnd - p.startMin);
+      if (dur <= 0) continue;
+      const isEsthetic = p.needsDoctor === false || p.part === '관리';
+      const kindWord = isEsthetic ? '관리' : '시술';
+      const docName = p.doctorId ? (doctors.find((d) => d.id === p.doctorId)?.name || '') : '';
+      const procTitle = p.optionLabel ? `${p.name} ${p.optionLabel}` : p.name;
+      const detail = [procTitle, docName].filter(Boolean).join(' · ');
+      push(`${kindWord} (${detail})`, dur, 'care', `${fmtMin(p.startMin)}~${fmtMin(pEnd)}`);
     }
   }
-  if (totalProcCare > 0) push('원장 시술', totalProcCare, 'care');
 
   const handoverDelay = getAftercareHandoverDelayMin(card, simMinutes);
   if (handoverDelay != null && handoverDelay > 0) {
@@ -756,7 +766,12 @@ export function getCardWaterfall(card, simMinutes, settings = DEFAULT_SETTINGS) 
 
   if (t.aftercareStartMin != null) {
     const acEnd = t.completedMin ?? (card.stage === 'aftercare' ? simMinutes : t.aftercareStartMin);
-    push('후관리·귀가 안내', Math.max(0, acEnd - t.aftercareStartMin), 'care');
+    const acSteps = [];
+    if (card.aftercareChecks?.soothing) acSteps.push('진정·마무리');
+    if (card.aftercareChecks?.payment) acSteps.push('수납');
+    if (card.aftercareChecks?.smsSent) acSteps.push('안내문자');
+    const acLabel = acSteps.length > 0 ? `후관리·귀가 (${acSteps.join('·')})` : '후관리·귀가 안내';
+    push(acLabel, Math.max(0, acEnd - t.aftercareStartMin), 'care', `${fmtMin(t.aftercareStartMin)}~${fmtMin(acEnd)}`);
   }
 
   const careMin = segs.filter((s) => s.kind === 'care').reduce((a, b) => a + b.min, 0);
@@ -764,6 +779,122 @@ export function getCardWaterfall(card, simMinutes, settings = DEFAULT_SETTINGS) 
   const neglectMin = segs.filter((s) => s.kind === 'neglect').reduce((a, b) => a + b.min, 0);
 
   return { totalMin, careMin, waitMin, neglectMin, segs };
+}
+
+// 스마트 시간 파서 (1630, 430, 4시반, 오후 2시 30분, +1시간, 90분 후 등 자유 형식 → HH:MM)
+export function parseSmartTimeInput(raw, simMinutes = 810) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+
+  const formatOut = (totalMin, inferredPm = false) => {
+    const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMin)));
+    const hh = Math.floor(clamped / 60);
+    const mm = clamped % 60;
+    const hhmm = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    const ampm = hh < 12 ? '오전' : '오후';
+    const h12 = hh % 12 === 0 ? 12 : hh % 12;
+    const kr = mm === 0 ? `${ampm} ${h12}시` : mm === 30 ? `${ampm} ${h12}시 반` : `${ampm} ${h12}시 ${mm}분`;
+    const diff = clamped - simMinutes;
+    const diffTxt =
+      diff > 0
+        ? (diff >= 60 ? `${Math.floor(diff / 60)}시간${diff % 60 ? ` ${diff % 60}분` : ''} 남음` : `${diff}분 남음`)
+        : diff === 0
+        ? '현재 시각'
+        : `${Math.abs(diff)}분 이전`;
+    return { hhmm, minutes: clamped, kr, diff, note: `${kr} · ${diffTxt}${inferredPm ? ' (오후 자동)' : ''}` };
+  };
+
+  // 1) 상대 시간: +30분, +1시간, +1시간30분, 1시간 반 뒤, 90분 후
+  const relMatch = s.match(/^(?:\+\s*)?(?:(\d+(?:\.\d+)?)\s*시간\s*(?:(반)|(\d{1,2})\s*분?)?|(\d{1,3})\s*분?)\s*(?:뒤|후)?$/);
+  if (relMatch && (s.startsWith('+') || /시간|뒤|후/.test(s))) {
+    let addMin = 0;
+    if (relMatch[1]) {
+      addMin += Math.round(parseFloat(relMatch[1]) * 60);
+      if (relMatch[2]) addMin += 30;
+      else if (relMatch[3]) addMin += parseInt(relMatch[3], 10);
+    } else if (relMatch[4]) {
+      addMin += parseInt(relMatch[4], 10);
+    }
+    if (addMin > 0 && addMin <= 720) {
+      return formatOut(simMinutes + addMin, false);
+    }
+  }
+
+  const hasAm = /오전|아침|새벽|am/i.test(s);
+  const hasPm = /오후|저녁|밤|pm/i.test(s);
+  const cleaned = s
+    .replace(/오전|아침|새벽|오후|저녁|밤|am|pm|까지|전|쯤|정도|경/gi, ' ')
+    .trim();
+
+  let hh = null;
+  let mm = 0;
+
+  // 2) 한글 시/분: 2시 반, 4시 30분, 16시, 3시15
+  const krMatch = cleaned.match(/^(\d{1,2})\s*시(?:\s*(반)|(?:\s*(\d{1,2})\s*분?))?$/);
+  if (krMatch) {
+    hh = parseInt(krMatch[1], 10);
+    mm = krMatch[2] ? 30 : krMatch[3] ? parseInt(krMatch[3], 10) : 0;
+  }
+
+  // 3) 콜론/점/공백 구분: 16:30, 4.30, 14 20
+  if (hh === null) {
+    const sepMatch = cleaned.match(/^(\d{1,2})\s*[:.\-\s]\s*(\d{1,2})$/);
+    if (sepMatch) {
+      hh = parseInt(sepMatch[1], 10);
+      mm = parseInt(sepMatch[2], 10);
+    }
+  }
+
+  // 4) 순수 숫자: 1630, 430, 16, 5
+  if (hh === null) {
+    const digits = cleaned.replace(/\s+/g, '');
+    if (/^\d{4}$/.test(digits)) {
+      hh = parseInt(digits.slice(0, 2), 10);
+      mm = parseInt(digits.slice(2, 4), 10);
+    } else if (/^\d{3}$/.test(digits)) {
+      hh = parseInt(digits.slice(0, 1), 10);
+      mm = parseInt(digits.slice(1, 3), 10);
+    } else if (/^\d{1,2}$/.test(digits)) {
+      hh = parseInt(digits, 10);
+      mm = 0;
+    }
+  }
+
+  if (hh === null || Number.isNaN(hh) || Number.isNaN(mm) || mm < 0 || mm > 59) return null;
+
+  let inferredPm = false;
+  if (hasPm && hh >= 1 && hh <= 11) {
+    hh += 12;
+  } else if (hasAm && hh === 12) {
+    hh = 0;
+  } else if (!hasAm && !hasPm && hh >= 1 && hh <= 8) {
+    // 병원 진료시간(09~22시) 기준 1~8시는 오후로 자동 해석
+    hh += 12;
+    inferredPm = true;
+  }
+
+  if (hh < 0 || hh > 23) return null;
+  return formatOut(hh * 60 + mm, inferredPm);
+}
+
+export function getQuickOuttimePresets(simMinutes = 810) {
+  const toHhmm = (m) => {
+    const c = Math.max(0, Math.min(23 * 60 + 55, m));
+    return `${String(Math.floor(c / 60)).padStart(2, '0')}:${String(c % 60).padStart(2, '0')}`;
+  };
+  const round5 = (m) => Math.ceil(m / 5) * 5;
+  const relative = [
+    { label: '+30분', hhmm: toHhmm(round5(simMinutes + 30)) },
+    { label: '+1시간', hhmm: toHhmm(round5(simMinutes + 60)) },
+    { label: '+1시간30분', hhmm: toHhmm(round5(simMinutes + 90)) },
+    { label: '+2시간', hhmm: toHhmm(round5(simMinutes + 120)) },
+  ];
+  const nextHalf = Math.ceil((simMinutes + 15) / 30) * 30;
+  const slots = [0, 30, 60, 90]
+    .map((offset) => nextHalf + offset)
+    .filter((m) => m <= 22 * 60)
+    .map((m) => ({ label: toHhmm(m), hhmm: toHhmm(m) }));
+  return { relative, slots };
 }
 
 export function getZoneFlowAndLoad(state) {
@@ -1732,10 +1863,13 @@ export function createFreshState() {
       recordTab: 'points',
       recordDate: '2026-12-29',
       recordSearch: '',
+      recordFilter: 'all',
+      expandedRecordId: '',
       leaveRoleFilter: '전체',
       leaveSubTab: 'calendar',
       showFloorDevices: true,
       showFloorArrows: false,
+      manualDrawerOpen: false,
       manualViewMode: 'detail',
       manualRoleTab: '',
       selectedManualId: 'm-pico',

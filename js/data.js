@@ -712,7 +712,7 @@ export function createInitialChat() {
       {
         id: 'm-2', roomId: 'all', sender: '코디 1', role: '코디팀', time: '13:17',
         bg: 'white', text: '네 확인했습니다! 처방 입력 완료 전까지 귀가 보류해 두겠습니다.',
-        replyTo: { sender: '원장 A', text: '고객 1008님 예방약 처방 예정입니다. 잠시 후 VegaS 입력하겠습니다.' },
+        replyTo: { msgId: 'm-1', sender: '원장 A', text: '고객 1008님 예방약 처방 예정입니다. 잠시 후 VegaS 입력하겠습니다.' },
       },
       {
         id: 'm-3', roomId: 'all', sender: '관리 1', role: '관리팀', time: '13:24',
