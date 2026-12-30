@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.9.0';
+import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=3.0.0';
 import {
   CUSTOM_KINDS,
   PROC_STATUS_LABELS,
@@ -33,8 +33,8 @@ import {
   isRxUrgentBlocker,
   parseSmartTimeInput,
   searchCatalogOptions,
-} from './state.js?v=2.9.0';
-import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.9.0';
+} from './state.js?v=3.0.0';
+import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=3.0.0';
 
 function esc(str) {
   return String(str ?? '')
@@ -152,7 +152,7 @@ function renderFocusedBriefingOverlay(state, card, remainMin) {
   `;
 }
 
-function renderChatPanel(state) {
+export function renderChatPanel(state) {
   if (state.ui.chatCollapsed) {
     return `
       <aside class="panel collapsed-rail" data-action="toggle-chat-collapse" title="직원 채팅 펼치기">

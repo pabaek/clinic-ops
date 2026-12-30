@@ -17,15 +17,16 @@ import {
   createInitialManualsByRole,
   createInitialPersonalData,
   generateMonthDays,
-} from './data.js?v=2.9.0';
+} from './data.js?v=3.0.0';
 import {
   createInitialAuthState,
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=2.9.0';
+} from './auth.js?v=3.0.0';
+import { DOC_DOMAINS, activeStoreAdapter } from './store.js?v=3.0.0';
 
-export const APP_VERSION = 'v2.9.0';
+export const APP_VERSION = 'v3.0.0';
 export const STORAGE_KEY = 'clinic-ops:state:v2_6';
 const LEGACY_STORAGE_KEYS = ['clinic-ops:state:v2_5', 'clinic-ops:state:v2_4', 'clinic-ops:state:v2_3'];
 
@@ -2059,7 +2060,11 @@ export function loadState() {
         }
       }
     }
-    if (!raw) return createFreshState();
+    if (!raw) {
+      const fresh = createFreshState();
+      const { state: hydratedState, hydrated } = activeStoreAdapter.hydrateFromDomainDocs(fresh);
+      return hydrated ? hydratedState : fresh;
+    }
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.cards)) {
       return createFreshState();
@@ -2106,6 +2111,7 @@ export function loadState() {
       if (!dev.returnPolicy) dev.returnPolicy = seed?.returnPolicy || 'return_home';
       if (!dev.shortName) dev.shortName = seed?.shortName || dev.name.split(' ')[0];
     }
+    activeStoreAdapter.hydrateFromDomainDocs(merged);
     if (migratedFrom || schemaUpgraded) {
       saveState(merged);
     }
@@ -2115,12 +2121,8 @@ export function loadState() {
   }
 }
 
-export function saveState(state) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore quota error
-  }
+export function saveState(state, domains = DOC_DOMAINS) {
+  activeStoreAdapter.saveDomains(state, domains, STORAGE_KEY);
 }
 
 export function resetState() {
