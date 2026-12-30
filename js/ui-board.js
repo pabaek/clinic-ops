@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.8.1';
+import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.8.2';
 import {
   CUSTOM_KINDS,
   PROC_STATUS_LABELS,
@@ -33,8 +33,8 @@ import {
   isRxUrgentBlocker,
   parseSmartTimeInput,
   searchCatalogOptions,
-} from './state.js?v=2.8.1';
-import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.8.1';
+} from './state.js?v=2.8.2';
+import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.8.2';
 
 function esc(str) {
   return String(str ?? '')
@@ -1335,9 +1335,6 @@ function renderCard(state, card, stage, busyDoctorIds, caps, { dimmed = false, s
   }
   const anestTagHtml = renderAnesthesiaCardTag(card, an, stage, caps, callDelay);
   if (anestTagHtml) clinChips.push(anestTagHtml);
-  if (stage !== 'waiting' && stage !== 'in_progress' && stage !== 'completed' && !card.outTime) {
-    clinChips.push(`<button class="meta-link-btn num" data-action="open-outtime-modal" data-card-id="${esc(card.id)}">+ 아웃타임</button>`);
-  }
   if (card.rxOverride) {
     clinChips.push(`<span class="clin-chip clin-chip-warn" title="${esc(card.rxOverride.reasonText)}">처방예외(${esc(card.rxOverride.by)})</span>`);
   }
@@ -1345,6 +1342,13 @@ function renderCard(state, card, stage, busyDoctorIds, caps, { dimmed = false, s
   // 요청사항 + 코멘트 통합 블록('확인 · 전달') 구성 — 알레르기/금기 키워드는 최상단 빨간 줄 분리
   const hasNotes = Boolean(card.requestNote) || cardComments.length > 0;
   const reqIsContra = CONTRA_RE.test(card.requestNote || '');
+  const outtimeAlreadyInHeader = headerTimePill.includes('open-outtime-modal');
+  const headerOuttimeBtn =
+    stage !== 'completed' && stage !== 'cancelled' && !outtimeAlreadyInHeader
+      ? card.outTime
+        ? `<button class="btn-icon-quiet num" data-action="open-outtime-modal" data-card-id="${esc(card.id)}" title="희망 퇴실 시간(아웃타임) 수정">~${esc(card.outTime)}</button>`
+        : `<button class="btn-icon-quiet num" data-action="open-outtime-modal" data-card-id="${esc(card.id)}" title="희망 퇴실 시간(아웃타임) 설정">+ 아웃타임</button>`
+      : '';
 
   return `
     <article class="p-card part-${partType} ${cardEdgeCls} ${dimmed ? 'card-dimmed' : ''} ${softOther ? 'card-other-dimmed' : ''} ${currentRenderAnim.expandedCardId === card.id ? 'anim-card-expand' : ''}">
@@ -1357,14 +1361,15 @@ function renderCard(state, card, stage, busyDoctorIds, caps, { dimmed = false, s
           ${card.tags?.includes('★') ? '<span class="vip-star">★</span>' : ''}
           ${hasActiveSedation ? '<span class="badge badge-rose">수면</span>' : ''}
           ${countNeedsCheck(card.procedures) ? '<span class="badge badge-amber">확인</span>' : ''}
-          ${unsettledDisps.length ? `<span class="badge badge-amber">이월·환불 ${unsettledDisps.length}</span>` : ''}
+          ${unsettledDisps.length ? `<span class="badge badge-amber">다음방문·환불 ${unsettledDisps.length}</span>` : ''}
           ${card.postPayPending ? '<span class="badge badge-amber">후수납</span>' : ''}
           ${card.consultPending ? '<span class="badge badge-rose">추가상담</span>' : ''}
         </div>
         <div class="card-head-right">
           ${headerTimePill}
+          ${headerOuttimeBtn}
           ${state.ui.compactCards ? `<button class="btn-icon-quiet" data-action="toggle-card-expand" data-card-id="${esc(card.id)}" title="접기">▴</button>` : ''}
-          ${stage !== 'cancelled' ? `<button class="btn-icon-quiet ${hasNotes || commentOpen ? 'has-note' : ''}" data-action="toggle-comment-compose" data-card-id="${esc(card.id)}" title="확인·전달 메모 추가">${cardComments.length ? `💬${cardComments.length}` : '+ 전달'}</button>` : ''}
+          ${stage !== 'cancelled' ? `<button class="btn-icon-quiet ${cardComments.length > 0 || commentOpen ? 'has-note' : ''}" data-action="toggle-comment-compose" data-card-id="${esc(card.id)}" title="확인·전달 메모 추가">${cardComments.length ? `💬${cardComments.length}` : '+ 전달'}</button>` : ''}
           ${caps.canAddProc ? `<button class="btn-icon-quiet" data-action="open-add-proc-to-card" data-card-id="${esc(card.id)}" title="추가 시술 · 상담 · 가격안내">+추가</button>` : ''}
           <button class="btn-icon-quiet" data-action="open-waterfall-modal" data-card-id="${esc(card.id)}" title="전체 타임라인 · 포인트 · 마취 상세">상세</button>
           ${card.stage !== 'cancelled' && card.stage !== 'completed' && !caps.isCounselor ? `<button class="btn-icon-quiet" data-action="cancel-card" data-card-id="${esc(card.id)}" title="취소">✕</button>` : ''}
@@ -1539,7 +1544,7 @@ function renderProcItem(state, card, proc, idx, stage, busyDoctorIds, caps) {
       <div class="proc-item proc-disposition ${isCancel ? 'disp-cancel' : 'disp-defer'}">
         <div class="proc-row">
           <div>
-            <span class="badge ${isCancel ? 'badge-rose' : 'badge-amber'}">${isCancel ? '부분 취소 · 환불요청' : '당일 이월 · 다음 방문'}</span>
+            <span class="badge ${isCancel ? 'badge-rose' : 'badge-amber'}">${isCancel ? '부분 취소 · 환불요청' : '다음 방문 (추후 진행)'}</span>
             <span class="proc-name">${esc(proc.name)}</span>
             <span class="proc-sub">(${esc(proc.optionLabel)})</span>
             ${proc.dispositionReason ? `<div class="proc-sub">사유: ${esc(proc.dispositionReason)} · ${esc(proc.dispositionBy || '')} (${esc(proc.dispositionAt || '')})</div>` : ''}
@@ -1625,8 +1630,9 @@ function renderProcItem(state, card, proc, idx, stage, busyDoctorIds, caps) {
         </div>
         <div style="display:flex;align-items:center;gap:3px;flex-shrink:0;">
           ${(caps.isDoctor || caps.isAdmin) && stage !== 'waiting' ? `<span class="num" style="font-size:11px;color:var(--ink-muted);">${proc.needsCheck || proc.noPoints ? '미정' : `${proc.points}P`}</span>` : ''}
-          ${proc.status !== 'completed' && proc.status !== 'in_progress' && stage !== 'completed' && stage !== 'cancelled' && (caps.canDeleteProcInPrep || caps.isDoctor) ? `<button class="btn-icon-quiet" data-action="open-proc-disposition-modal" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''} title="당일 이월 또는 부분 취소">이월</button>` : ''}
-          ${proc.status === 'completed' && !proc.needsDoctor && (caps.canOperatePrep || caps.canRevertCompletedProc) && stage !== 'completed' ? `<button class="btn-icon-quiet" data-action="revert-solo-proc" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''} title="관리 단독 완료 취소">↩</button>` : ''}
+          ${proc.status !== 'completed' && proc.status !== 'in_progress' && stage !== 'completed' && stage !== 'cancelled' && (caps.canDeleteProcInPrep || caps.isDoctor) ? `<button class="btn-icon-quiet" data-action="open-proc-disposition-modal" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''} title="오늘 미시행(다음 방문) 또는 부분 취소">다음 방문</button>` : ''}
+          ${proc.status === 'completed' && !proc.needsDoctor && (caps.canOperatePrep || caps.canRevertCompletedProc) && stage !== 'completed' && stage !== 'cancelled' ? `<button class="btn-icon-quiet" data-action="revert-solo-proc" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''} title="관리 단독 완료 취소">↩ 완료 취소</button>` : ''}
+          ${proc.status === 'completed' && proc.needsDoctor && (caps.canRevertCompletedProc || caps.isDoctor || caps.isAdmin) && stage !== 'completed' && stage !== 'cancelled' ? `<button class="btn-icon-quiet" data-action="revert-completed-proc" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''} title="실수로 완료한 시술을 진행중으로 되돌리기">↩ 완료 취소</button>` : ''}
           ${stage === 'waiting' && isFocused && canSeeStartControls ? `<button class="btn-icon-quiet" data-action="return-proc-prep" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" title="준비중으로 되돌리기">↩</button>` : ''}
           ${canDel ? `<button class="btn-icon-quiet" data-action="delete-card-proc" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" title="오입력 삭제 (복구 가능)">✕</button>` : ''}
         </div>
@@ -1804,7 +1810,7 @@ function renderCardFooterActions(state, card, stage, caps) {
     if (!c.payment || postPayBlocked) missingChecks.push(postPayBlocked ? '후수납 확인' : '수납 확인');
     if (!c.smsSent) missingChecks.push('주의사항 문자');
     const unsettledDisps = getCardDispositions(card).filter((p) => !p.deskSettled);
-    if (unsettledDisps.length > 0) missingChecks.push('이월·환불 데스크 확인');
+    if (unsettledDisps.length > 0) missingChecks.push('다음방문·환불 데스크 확인');
     const sedSafe = getSedationSafetyStatus(card, state.simMinutes);
     if (sedSafe.active && !sedSafe.dischargeComplete) {
       sedSafe.missing.forEach((m) => missingChecks.push(`수면:${m}`));

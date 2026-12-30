@@ -1,9 +1,9 @@
-import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.8.1';
+import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.8.2';
 import {
   getCategoryMeta,
   getLoggedInAccount,
   localAuthAdapter,
-} from './auth.js?v=2.8.1';
+} from './auth.js?v=2.8.2';
 import {
   APP_VERSION,
   STORAGE_KEY,
@@ -49,9 +49,9 @@ import {
   sortProceduresByFlow,
   syncCardStageAfterProcChange,
   syncStateFromAccount,
-} from './state.js?v=2.8.1';
-import { renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.8.1';
-import { renderAnalyticsView } from './ui-analytics.js?v=2.8.1';
+} from './state.js?v=2.8.2';
+import { renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.8.2';
+import { renderAnalyticsView } from './ui-analytics.js?v=2.8.2';
 import {
   renderAccountFormModalHtml,
   renderForcePasswordChangeScreen,
@@ -62,7 +62,7 @@ import {
   renderRoomsView,
   renderTvBoardView,
   renderWaterfallModalHtml,
-} from './ui-pages.js?v=2.8.1';
+} from './ui-pages.js?v=2.8.2';
 
 const IS_TV_MODE = new URLSearchParams(window.location.search).get('tv') === '1';
 let state = loadState();
@@ -1639,7 +1639,7 @@ document.addEventListener('click', (e) => {
       }
       openModal(`
         <div class="modal-head">
-          <div class="modal-title">시술 당일 이월 · 부분 취소 — #${esc(card.chartNo)} ${esc(card.name)}</div>
+          <div class="modal-title">다음 방문 (추후 진행) · 부분 취소 — #${esc(card.chartNo)} ${esc(card.name)}</div>
           <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
         </div>
         <div style="font-size:12.5px;color:var(--ink-secondary);margin-bottom:10px;">
@@ -1649,7 +1649,7 @@ document.addEventListener('click', (e) => {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
           <label style="border:1.5px solid #F59E0B;background:#FFFBEB;border-radius:8px;padding:9px 10px;cursor:pointer;display:flex;gap:7px;align-items:flex-start;">
             <input type="radio" name="disp-kind" value="deferred" checked style="margin-top:2px;" />
-            <div><strong style="font-size:12.5px;color:#92400E;">당일 이월 (다음 방문)</strong><div style="font-size:11px;color:var(--ink-secondary);">오늘 미시행 · 다음 내원 시 이어서 진행</div></div>
+            <div><strong style="font-size:12.5px;color:#92400E;">다음 방문 (오늘 미시행)</strong><div style="font-size:11px;color:var(--ink-secondary);">오늘 안 하고 다음 내원 시 이어서 진행</div></div>
           </label>
           <label style="border:1.5px solid #FCA5A5;background:#FFF5F5;border-radius:8px;padding:9px 10px;cursor:pointer;display:flex;gap:7px;align-items:flex-start;">
             <input type="radio" name="disp-kind" value="partial_cancel" style="margin-top:2px;" />
@@ -1661,10 +1661,10 @@ document.addEventListener('click', (e) => {
             .map((r) => `<button type="button" class="chip" data-action="fill-disp-reason" data-text="${esc(r)}">${esc(r)}</button>`)
             .join('')}
         </div>
-        <input id="disp-reason-input" class="input" placeholder="이월 또는 부분 취소 사유를 입력하세요 (필수)" />
+        <input id="disp-reason-input" class="input" placeholder="다음 방문 또는 부분 취소 사유를 입력하세요 (필수)" />
         <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:12px;">
           <button class="btn" data-action="close-modal">취소</button>
-          <button class="btn btn-primary" data-action="submit-proc-disposition" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}">이월 · 부분 취소 적용</button>
+          <button class="btn btn-primary" data-action="submit-proc-disposition" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}">다음 방문 · 부분 취소 적용</button>
         </div>
       `);
       break;
@@ -2786,6 +2786,25 @@ document.addEventListener('click', (e) => {
         kind: 'info',
         soundChannel: card.stage === 'aftercare' ? 'aftercare' : null,
       });
+      render();
+      break;
+    }
+    case 'revert-completed-proc': {
+      const caps = getRoleCaps(state);
+      if (!card || (!caps.canRevertCompletedProc && !caps.isDoctor && !caps.isAdmin)) break;
+      const proc = card.procedures.find((p) => p.uid === el.dataset.uid);
+      if (!proc || !proc.needsDoctor || proc.status !== 'completed') break;
+      proc.status = 'in_progress';
+      proc.endMin = null;
+      if (proc.startMin == null) proc.startMin = state.simMinutes;
+      if (card.timestamps) {
+        card.timestamps.allProcEndMin = null;
+        card.timestamps.procEndMin = null;
+      }
+      syncCardStageAfterProcChange(card, state.simMinutes);
+      state.ui.activeStage = 'in_progress';
+      appendAuditLog(state, '시술 완료 취소', `#${card.chartNo} ${card.name} · ${proc.name} → 진행중`);
+      pushToast({ title: '시술 완료 취소됨', body: `#${card.chartNo} ${proc.name} 시술이 진행중으로 복구되었습니다.`, kind: 'info' });
       render();
       break;
     }
@@ -5388,7 +5407,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-const APP_FILES = ['./', './index.html', './styles.css?v=2.8.1', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.8.1`)];
+const APP_FILES = ['./', './index.html', './styles.css?v=2.8.2', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.8.2`)];
 document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
   e.currentTarget.disabled = true;
   await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));
