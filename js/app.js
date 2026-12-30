@@ -1,9 +1,9 @@
-import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.8.2';
+import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.8.3';
 import {
   getCategoryMeta,
   getLoggedInAccount,
   localAuthAdapter,
-} from './auth.js?v=2.8.2';
+} from './auth.js?v=2.8.3';
 import {
   APP_VERSION,
   STORAGE_KEY,
@@ -49,9 +49,9 @@ import {
   sortProceduresByFlow,
   syncCardStageAfterProcChange,
   syncStateFromAccount,
-} from './state.js?v=2.8.2';
-import { renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.8.2';
-import { renderAnalyticsView } from './ui-analytics.js?v=2.8.2';
+} from './state.js?v=2.8.3';
+import { renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.8.3';
+import { renderAnalyticsView } from './ui-analytics.js?v=2.8.3';
 import {
   renderAccountFormModalHtml,
   renderForcePasswordChangeScreen,
@@ -62,7 +62,7 @@ import {
   renderRoomsView,
   renderTvBoardView,
   renderWaterfallModalHtml,
-} from './ui-pages.js?v=2.8.2';
+} from './ui-pages.js?v=2.8.3';
 
 const IS_TV_MODE = new URLSearchParams(window.location.search).get('tv') === '1';
 let state = loadState();
@@ -260,16 +260,25 @@ function renderAlerts() {
     .join('');
 }
 
-function openModal(html) {
+function openModal(html, size = '') {
   const backdrop = document.getElementById('modal-backdrop');
   const dialog = document.getElementById('modal-dialog');
+  let resolved = size;
+  if (!resolved) {
+    const needsWide = /data-table|perm-check-grid|manual-bulk-textarea|wf-bar|add-price-search|add-proc-multi-search/.test(html);
+    const isCompact = !needsWide && !/grid-template-columns\s*:\s*1fr\s+1fr|grid-template-columns\s*:\s*repeat/.test(html);
+    resolved = needsWide ? 'lg' : isCompact ? 'sm' : 'md';
+  }
+  dialog.className = `modal-dialog modal-${resolved}`;
   dialog.innerHTML = html;
   backdrop.classList.remove('hidden');
 }
 
 function closeModal() {
   document.getElementById('modal-backdrop').classList.add('hidden');
-  document.getElementById('modal-dialog').innerHTML = '';
+  const dialog = document.getElementById('modal-dialog');
+  dialog.className = 'modal-dialog';
+  dialog.innerHTML = '';
 }
 
 function createConsultRequest(card, kindLabel, memo) {
@@ -5407,7 +5416,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-const APP_FILES = ['./', './index.html', './styles.css?v=2.8.2', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.8.2`)];
+const APP_FILES = ['./', './index.html', './styles.css?v=2.8.3', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.8.3`)];
 document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
   e.currentTarget.disabled = true;
   await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));
