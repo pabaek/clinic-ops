@@ -1,15 +1,20 @@
 import {
+  activeProcs,
   fmtMin,
+  getActualDurationStats,
   getAftercareHandoverDelayMin,
   getAnesthesiaStatus,
   getArchiveStorageKb,
   getCardCallDelayMin,
+  getCardDispositions,
   getCardStageBadge,
   getCardWaterfall,
+  getHoldReasonStats,
+  getHourlyStageDelays,
   getOuttimeRemainMin,
   getRoleCaps,
   getTwoAxisBottlenecks,
-} from './state.js?v=2.5.0';
+} from './state.js?v=2.6.12';
 
 function esc(str) {
   return String(str ?? '')
@@ -92,7 +97,7 @@ export function renderAnalyticsView(state) {
 
   const docRows = visibleDoctors.map((d) => {
     const doneProcs = validCards.flatMap((c) =>
-      c.procedures.filter((p) => p.status === 'completed' && p.doctorId === d.id)
+      activeProcs(c).filter((p) => p.status === 'completed' && p.doctorId === d.id)
     );
     const pts = Math.round(doneProcs.reduce((acc, p) => acc + (p.needsCheck || p.noPoints ? 0 : Number(p.points) || 0), 0) * 100) / 100;
     const delays = doneProcs.filter((p) => p.calledMin != null && p.startMin != null).map((p) => Math.max(0, p.startMin - p.calledMin));
@@ -124,7 +129,7 @@ export function renderAnalyticsView(state) {
   if (showAnestNeglect && avgNeglect >= s.slaAnesthesiaNeglectMin) {
     diagnoses.push({
       level: 'danger',
-      title: `[대표원장 전용] 마취 만료→콜 초과 평균 ${avgNeglect}분 (${slaNeglectOver.length}/${anestRecords.length}건 기준 초과)`,
+      title: `마취 만료→콜 초과 평균 ${avgNeglect}분 (${slaNeglectOver.length}/${anestRecords.length}건 기준 초과)`,
       desc: `병원 기준(${s.slaAnesthesiaNeglectMin}분) 초과. 마취 종료 직전에 미리 세팅을 마치고 닦자마자 콜할 수 있도록 준비실 조율이 필요합니다.`,
     });
   }
@@ -321,6 +326,8 @@ export function renderAnalyticsView(state) {
         </section>
       </div>
 
+      ${caps.isAdmin ? renderAdminAdvancedAnalytics(state, validCards) : ''}
+
       <!-- 장기 로데이터 누적 · 월별 백업 아카이브 (CSV / JSON) -->
       <section class="panel" style="padding:15px 17px;margin-top:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
@@ -333,6 +340,11 @@ export function renderAnalyticsView(state) {
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <span class="badge badge-slate num">누적 ${(state.dailyArchives || []).length}일 · ${getArchiveStorageKb(state)}KB</span>
             <button class="btn btn-xs btn-primary" data-action="save-daily-archive">오늘 일일 마감 저장</button>
+            ${
+              caps.isAdmin
+                ? `<button class="btn btn-xs btn-blue" data-action="export-dashboard-summary-json" title="환자 실명·차트번호·차팅 메모가 제외된 비식별 일일 운영 통계 JSON을 추출합니다">경영 대시보드 일일 요약 JSON</button>`
+                : ''
+            }
             <button class="btn btn-xs" data-action="export-raw-csv-all">누적 로데이터 CSV</button>
             <button class="btn btn-xs" data-action="export-archive-json">월별 백업 JSON</button>
             <label class="btn btn-xs" style="cursor:pointer;">
@@ -367,5 +379,183 @@ export function renderAnalyticsView(state) {
         </table>
       </section>
     </div>
+  `;
+}
+
+function renderAdminAdvancedAnalytics(state, validCards) {
+  const hourly = getHourlyStageDelays(state);
+  const maxHourTotal = Math.max(10, ...hourly.map((h) => h.totalMin));
+  const holdStats = getHoldReasonStats(state);
+  const durStats = getActualDurationStats(state);
+
+  const allDisps = validCards.flatMap((c) => getCardDispositions(c).map((p) => ({ card: c, proc: p })));
+  const deferredList = allDisps.filter((x) => x.proc.disposition === 'deferred');
+  const cancelList = allDisps.filter((x) => x.proc.disposition === 'partial_cancel');
+  const unsettledCount = allDisps.filter((x) => !x.proc.deskSettled).length;
+
+  return `
+    <section class="panel" style="padding:15px 17px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+        <div>
+          <h3 style="margin:0;font-size:14.5px;font-weight:800;">시간대별(1시간 단위) 구간 지연 분포</h3>
+          <div style="font-size:11.5px;color:var(--ink-muted);">시간 경계에 걸친 대기는 시간대별로 분할 집계 · 누적 분 및 발생 건수 병기</div>
+        </div>
+        <div style="display:flex;gap:10px;font-size:11.5px;color:var(--ink-secondary);flex-wrap:wrap;">
+          <span><strong style="color:#F59E0B;">■</strong> 상담 대기</span>
+          <span><strong style="color:#3B82F6;">■</strong> 준비 대기</span>
+          <span><strong style="color:#EF4444;">■</strong> 시술 대기</span>
+          <span><strong style="color:#8B5CF6;">■</strong> 인계 대기</span>
+        </div>
+      </div>
+      ${
+        hourly.length === 0
+          ? `<div style="font-size:12px;color:var(--ink-muted);padding:8px 0;">집계된 시간대별 지연 구간이 없습니다.</div>`
+          : hourly
+              .map((h) => {
+                const tot = Math.max(1, h.totalMin);
+                const barW = Math.max(6, Math.round((h.totalMin / maxHourTotal) * 100));
+                const pC = Math.round((h.consultWaitMin / tot) * 100);
+                const pP = Math.round((h.prepWaitMin / tot) * 100);
+                const pW = Math.round((h.callWaitMin / tot) * 100);
+                const pH = Math.max(0, 100 - pC - pP - pW);
+                const hourLbl = `${String(h.hour).padStart(2, '0')}:00~${String((h.hour + 1) % 24).padStart(2, '0')}:00`;
+                return `
+                  <div class="bar-row" style="grid-template-columns:105px minmax(0,1fr) 210px;">
+                    <span class="num" style="font-weight:800;">${hourLbl}</span>
+                    <div class="bar-track" style="height:20px;">
+                      <div class="stacked-bar-track" style="width:${barW}%;">
+                        ${h.consultWaitMin ? `<div class="stacked-seg seg-consult" style="width:${pC}%" title="상담 대기 ${h.consultWaitMin}분 (${pC}%)"></div>` : ''}
+                        ${h.prepWaitMin ? `<div class="stacked-seg seg-prep" style="width:${pP}%" title="준비 대기 ${h.prepWaitMin}분 (${pP}%)"></div>` : ''}
+                        ${h.callWaitMin ? `<div class="stacked-seg seg-call" style="width:${pW}%" title="시술 대기 ${h.callWaitMin}분 (${pW}%)"></div>` : ''}
+                        ${h.handoverWaitMin ? `<div class="stacked-seg seg-handover" style="width:${pH}%" title="인계 대기 ${h.handoverWaitMin}분 (${pH}%)"></div>` : ''}
+                      </div>
+                    </div>
+                    <span class="num" style="font-size:11.5px;text-align:right;">
+                      <strong>${h.totalMin}분</strong> (${h.count}건) ·
+                      <span style="color:var(--ink-muted);">상${h.consultWaitMin}/준${h.prepWaitMin}/시${h.callWaitMin}/인${h.handoverWaitMin}</span>
+                    </span>
+                  </div>
+                `;
+              })
+              .join('')
+      }
+    </section>
+
+    <div class="analytics-split">
+      <section class="panel" style="padding:15px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:9px;">
+          <h3 style="margin:0;font-size:14px;font-weight:800;">보류 사유 집계 순위</h3>
+          <span class="badge badge-slate num">총 ${holdStats.reduce((a, b) => a + b.count, 0)}건</span>
+        </div>
+        ${
+          holdStats.length === 0
+            ? `<div style="font-size:12px;color:var(--ink-muted);padding:10px 0;">집계된 보류 이력이 없습니다.</div>`
+            : `<table class="data-table">
+                 <thead><tr><th>순위</th><th>보류 사유</th><th>발생 건수</th></tr></thead>
+                 <tbody>
+                   ${holdStats
+                     .map(
+                       (h, idx) => `<tr>
+                         <td class="num"><strong>${idx + 1}</strong></td>
+                         <td>${esc(h.reason)}</td>
+                         <td class="num"><span class="badge badge-rose">${h.count}건</span></td>
+                       </tr>`
+                     )
+                     .join('')}
+                 </tbody>
+               </table>`
+        }
+      </section>
+
+      <section class="panel" style="padding:15px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:9px;">
+          <h3 style="margin:0;font-size:14px;font-weight:800;">당일 이월 · 부분 취소(환불요청) 마감 대조</h3>
+          <span class="badge ${unsettledCount > 0 ? 'badge-rose' : 'badge-green'} num">데스크 미확인 ${unsettledCount}건</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:9px;">
+          <span class="badge badge-amber num">당일 이월 ${deferredList.length}건</span>
+          <span class="badge badge-rose num">부분 취소(환불요청) ${cancelList.length}건</span>
+          <span class="badge badge-green num">정산 확인 ${allDisps.length - unsettledCount}건</span>
+        </div>
+        ${
+          allDisps.length === 0
+            ? `<div style="font-size:12px;color:var(--ink-muted);padding:10px 0;">당일 이월·부분 취소 건이 없습니다.</div>`
+            : `<table class="data-table">
+                 <thead><tr><th>고객</th><th>시술 · 구분</th><th>사유</th><th>데스크 확인</th></tr></thead>
+                 <tbody>
+                   ${allDisps
+                     .map(
+                       ({ card: c, proc: p }) => `<tr>
+                         <td><strong>#${esc(c.chartNo)}</strong> ${esc(c.name)}</td>
+                         <td>
+                           <span class="badge ${p.disposition === 'deferred' ? 'badge-amber' : 'badge-rose'}">${p.disposition === 'deferred' ? '이월' : '부분취소'}</span>
+                           ${esc(p.name)}
+                         </td>
+                         <td style="font-size:11.5px;">${esc(p.dispositionReason || '-')}</td>
+                         <td><span class="badge ${p.deskSettled ? 'badge-green' : 'badge-rose'}">${p.deskSettled ? '확인 완료' : '미확인'}</span></td>
+                       </tr>`
+                     )
+                     .join('')}
+                 </tbody>
+               </table>`
+        }
+      </section>
+    </div>
+
+    <section class="panel" style="padding:15px 17px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+        <div>
+          <h3 style="margin:0;font-size:14.5px;font-weight:800;">시술별 · 원장별 실제 소요시간 역산 (중앙값 · P90)</h3>
+          <div style="font-size:11.5px;color:var(--ink-muted);">동시 시작 묶음 시술은 소요시간 왜곡 방지를 위해 제외 · 표본 20건 미만은 '참고용'으로 표시</div>
+        </div>
+      </div>
+      <div class="analytics-split" style="margin-bottom:0;">
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--ink-secondary);margin-bottom:6px;">시술별 실제 소요시간</div>
+          ${
+            durStats.byProcedure.length === 0
+              ? `<div style="font-size:12px;color:var(--ink-muted);padding:8px 0;">단독 완료 표본이 아직 없습니다.</div>`
+              : `<table class="data-table">
+                   <thead><tr><th>시술</th><th>기준 예상</th><th>중앙값</th><th>P90</th><th>표본</th></tr></thead>
+                   <tbody>
+                     ${durStats.byProcedure
+                       .map(
+                         (x) => `<tr>
+                           <td><strong>${esc(x.label)}</strong></td>
+                           <td class="num">${x.expectedMin}분</td>
+                           <td class="num"><strong>${x.medianMin}분</strong></td>
+                           <td class="num">${x.p90Min}분</td>
+                           <td class="num">${x.sampleCount}건 ${x.sampleCount < 20 ? '<span class="badge badge-slate">참고용</span>' : ''}</td>
+                         </tr>`
+                       )
+                       .join('')}
+                   </tbody>
+                 </table>`
+          }
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--ink-secondary);margin-bottom:6px;">원장별 실제 소요시간</div>
+          ${
+            durStats.byDoctor.length === 0
+              ? `<div style="font-size:12px;color:var(--ink-muted);padding:8px 0;">단독 완료 표본이 아직 없습니다.</div>`
+              : `<table class="data-table">
+                   <thead><tr><th>원장</th><th>중앙값</th><th>P90</th><th>표본</th></tr></thead>
+                   <tbody>
+                     ${durStats.byDoctor
+                       .map(
+                         (x) => `<tr>
+                           <td><strong>${esc(x.doctorName)}</strong></td>
+                           <td class="num"><strong>${x.medianMin}분</strong></td>
+                           <td class="num">${x.p90Min}분</td>
+                           <td class="num">${x.sampleCount}건 ${x.sampleCount < 20 ? '<span class="badge badge-slate">참고용</span>' : ''}</td>
+                         </tr>`
+                       )
+                       .join('')}
+                   </tbody>
+                 </table>`
+          }
+        </div>
+      </div>
+    </section>
   `;
 }

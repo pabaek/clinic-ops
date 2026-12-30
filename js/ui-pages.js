@@ -1,23 +1,28 @@
-import { ROLES, ZONES } from './data.js?v=2.5.0';
+import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=2.6.12';
 import {
   APP_VERSION,
   RX_STATUS_LABELS,
+  STORAGE_KEY,
   activeProcs,
   ensureCalendarMonth,
   fmtMin,
   fmtPrice,
   getAnesthesiaStatus,
   getCardCallDelayMin,
+  getCardDispositions,
   getCardLocation,
   getCardStageBadge,
   getCardWaterfall,
   getCompatibleSwapRoles,
+  getDeviceQueueStats,
   getDoctorById,
+  getFrontAreaStatus,
+  getOuttimeRisk,
   getRecommendedStaffCount,
   getRoleCaps,
   getZoneFlowAndLoad,
   isOfflineLocked,
-} from './state.js?v=2.5.0';
+} from './state.js?v=2.6.12';
 
 function esc(str) {
   return String(str ?? '')
@@ -27,172 +32,477 @@ function esc(str) {
     .replaceAll('"', '&quot;');
 }
 
-// 그림형 SVG 평면도: mode='briefing'(원장 입실 초간단 3구역) vs mode='full'(도면·기기 관제 + 매뉴얼 집중 모드)
+// 공통 1:1 건축 평면도 배경 골격 (viewBox 0 0 1120 536 · 비율 2.09:1 · 라운지 대기 · 로비 데스크 · 상담 1~5 라이브 통합)
+function renderArchitecturalShell(zoneStats, { muted = false, prepRoomMobiles = [], frontStatus = null, clickableConsult = false } = {}) {
+  const wallStroke = muted ? '#CBD5E1' : '#64748B';
+  const roomFill = muted ? '#F8FAFC' : '#FFFFFF';
+  const roomStroke = muted ? '#E2E8F0' : '#94A3B8';
+  const textMain = muted ? '#94A3B8' : '#334155';
+  const textSub = muted ? '#CBD5E1' : '#64748B';
+  const consultFill = muted ? '#F8FAFC' : '#FEFCE8';
+  const consultStroke = muted ? '#E2E8F0' : '#FDE047';
+  const consultInk = muted ? '#94A3B8' : '#854D0E';
+  const docFill = muted ? '#F1F5F9' : '#EFF6FF';
+  const docStroke = muted ? '#CBD5E1' : '#93C5FD';
+  const docInk = muted ? '#475569' : '#1E40AF';
+  const prepFill = muted ? '#F8FAFC' : '#F0FDF4';
+  const prepStroke = muted ? '#E2E8F0' : '#86EFAC';
+  const prepInk = muted ? '#64748B' : '#166534';
+
+  const zsL = zoneStats?.['레이저실'];
+  const zsP = zoneStats?.['시술실'];
+  const zsM = zoneStats?.['관리실'];
+
+  const lobbyWaitList = frontStatus
+    ? [
+        ...frontStatus.lobbyConsultWait.map((x) => ({ name: x.card.name, sub: `상담대기 ${x.waitMin}m`, kind: 'consult' })),
+        ...frontStatus.lobbyPrepWait.map((x) => ({ name: x.card.name, sub: `${x.label.replace(' 대기', '')} ${x.waitMin}m`, kind: 'prep' })),
+      ]
+    : [];
+  const deskWaitCnt = frontStatus ? frontStatus.deskCheckoutWait.length : 0;
+
+  const consultRoomsSvg = (frontStatus?.consultRooms || CONSULT_ROOMS)
+    .map((cr) => {
+      const box = cr.svg;
+      const occ = !muted && frontStatus ? frontStatus.consultByRoom.get(cr.id) : null;
+      if (muted) {
+        return `
+          <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="4" fill="${consultFill}" stroke="${consultStroke}" stroke-width="1.2" />
+          <text x="${box.x + box.w / 2}" y="${box.y + box.h / 2 + 4}" text-anchor="middle" font-size="10" font-weight="700" fill="${consultInk}">${esc(cr.id.replace('상담', '상담 '))}</text>
+        `;
+      }
+      const fill = occ ? (occ.isOverTarget ? '#FFF7ED' : '#FEF9C3') : '#FFFDF5';
+      const stroke = occ ? (occ.isOverTarget ? '#EA580C' : '#CA8A04') : '#EAB308';
+      const sw = occ ? 2.2 : 1.2;
+      const clickAttr = clickableConsult ? `class="svg-room-tile" data-action="open-consult-room-modal" data-consult-room="${esc(cr.id)}" style="cursor:pointer;"` : '';
+      return `
+        <g ${clickAttr}>
+          <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />
+          <foreignObject x="${box.x + 2}" y="${box.y + 2}" width="${box.w - 4}" height="${box.h - 4}">
+            <div xmlns="http://www.w3.org/1999/xhtml" class="tv-svg-tile is-compact">
+              <div class="tv-svg-top">
+                <span class="tv-svg-id" style="font-size:10px;color:#713F12;">${esc(cr.id)}</span>
+                <span class="tv-svg-badge ${occ ? (occ.isOverTarget ? 'tv-b-over' : 'tv-b-amber') : 'tv-b-empty'}">${occ ? `${occ.elapsedMin}m` : '빈 방'}</span>
+              </div>
+              ${
+                occ
+                  ? `<div class="tv-svg-cust" style="font-size:9.5px;">${esc(occ.card.name)}</div>
+                     <div class="tv-svg-proc" style="font-size:8.5px;color:#854D0E;">${esc(occ.counselorName)}</div>
+                     <div class="tv-svg-dev" style="margin-top:auto;font-size:7.8px;background:${occ.isOverTarget ? '#FFEDD5' : '#FEF3C7'};color:${occ.isOverTarget ? '#9A3412' : '#92400E'};">${occ.isOverTarget ? '상담 지연' : '상담 중'}</div>`
+                  : `<div class="tv-svg-empty" style="font-size:8.5px;">대기 가능</div>`
+              }
+            </div>
+          </foreignObject>
+        </g>
+      `;
+    })
+    .join('');
+
+  return `
+    <!-- 외벽 + 복도 바닥(회색 통로) -->
+    <rect x="10" y="10" width="1100" height="516" rx="10" fill="#E2E8F0" stroke="${wallStroke}" stroke-width="2.4" />
+
+    <!-- 좌측 프론트 윙: 라운지 · 대기 손님 현황 · 로비 데스크 -->
+    <rect x="16" y="16" width="358" height="292" rx="6" fill="${roomFill}" stroke="${roomStroke}" stroke-width="1.3" />
+    <!-- 입구 (ENT) -->
+    <rect x="104" y="6" width="66" height="14" rx="4" fill="${muted ? '#E2E8F0' : '#0F172A'}" />
+    <text x="137" y="16.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="${muted ? '#64748B' : '#FFFFFF'}">ENT ↓</text>
+
+    <!-- 간이 상담 테이블 -->
+    <rect x="24" y="114" width="76" height="114" rx="5" fill="#F8FAFC" stroke="${roomStroke}" stroke-dasharray="3 2" />
+    <text x="62" y="168" text-anchor="middle" font-size="9.5" font-weight="700" fill="${textSub}">간이 상담</text>
+    <text x="62" y="182" text-anchor="middle" font-size="8.5" fill="${textSub}">테이블</text>
+
+    <!-- 대기 라운지 실시간 대기 손님 패널 -->
+    ${
+      muted
+        ? `<text x="244" y="96" text-anchor="middle" font-size="12" font-weight="800" fill="${textMain}">라운지 · 대기 로비</text>`
+        : `<foreignObject x="110" y="24" width="256" height="184">
+             <div xmlns="http://www.w3.org/1999/xhtml" class="svg-lobby-box">
+               <div class="svg-lobby-head">
+                 <strong>라운지 · 대기 로비</strong>
+                 <span class="svg-lobby-cnt ${frontStatus && frontStatus.lobbyTotalCount > 0 ? 'has-wait' : ''}">대기 ${frontStatus ? frontStatus.lobbyTotalCount : 0}명</span>
+               </div>
+               <div class="svg-lobby-meta">
+                 상담대기 ${frontStatus ? frontStatus.lobbyConsultWait.length : 0} · 세안/준비대기 ${frontStatus ? frontStatus.lobbyPrepWait.length : 0}
+               </div>
+               <div class="svg-lobby-list">
+                 ${
+                   lobbyWaitList.length === 0
+                     ? `<span class="svg-lobby-empty">현재 로비 대기 손님 없음</span>`
+                     : lobbyWaitList
+                         .slice(0, 6)
+                         .map(
+                           (w) => `<span class="svg-lobby-chip ${w.kind === 'consult' ? 'is-consult' : 'is-prep'}"><strong>${esc(w.name)}</strong> ${esc(w.sub)}</span>`
+                         )
+                         .join('') +
+                       (lobbyWaitList.length > 6 ? `<span class="svg-lobby-chip">+${lobbyWaitList.length - 6}명</span>` : '')
+                 }
+               </div>
+             </div>
+           </foreignObject>`
+    }
+
+    <!-- 로비 데스크 (접수 · 수납 · 처방전 전달) -->
+    <rect x="114" y="216" width="250" height="48" rx="6" fill="${deskWaitCnt > 0 && !muted ? '#FFF7ED' : '#F1F5F9'}" stroke="${deskWaitCnt > 0 && !muted ? '#F59E0B' : muted ? '#E2E8F0' : '#94A3B8'}" stroke-width="1.4" />
+    <text x="239" y="236" text-anchor="middle" font-size="10.5" font-weight="800" fill="${textMain}">로비 데스크 · 수납 · 처방전</text>
+    <text x="239" y="253" text-anchor="middle" font-size="9" font-weight="${deskWaitCnt > 0 && !muted ? '800' : '600'}" fill="${deskWaitCnt > 0 && !muted ? '#B45309' : textSub}">
+      ${!muted && deskWaitCnt > 0 ? `처방·수납 확인 대기 ${deskWaitCnt}명` : '접수 · 수납 · 처방전 전달 원활'}
+    </text>
+
+    <!-- 상담실 1~5 실시간 타일 -->
+    ${consultRoomsSvg}
+
+    <!-- 원장실 · 부원장실 -->
+    <rect x="180" y="414" width="132" height="106" rx="5" fill="${docFill}" stroke="${docStroke}" stroke-width="1.4" />
+    <text x="246" y="466" text-anchor="middle" font-size="11.5" font-weight="800" fill="${docInk}">원장실</text>
+    <text x="246" y="482" text-anchor="middle" font-size="9" fill="${textSub}">의국 · 브리핑</text>
+
+    <rect x="316" y="414" width="128" height="106" rx="5" fill="${docFill}" stroke="${docStroke}" stroke-width="1.4" />
+    <text x="380" y="466" text-anchor="middle" font-size="11" font-weight="800" fill="${docInk}">부원장실</text>
+    <text x="380" y="482" text-anchor="middle" font-size="9" fill="${textSub}">의국</text>
+
+    <!-- 상단 중앙 지원실: 탈의실(남/여) · 촬영실 (우측에 레3 배치) -->
+    <rect x="378" y="16" width="56" height="92" rx="4" fill="${roomFill}" stroke="${roomStroke}" stroke-width="1.1" />
+    <text x="406" y="59" text-anchor="middle" font-size="9.5" font-weight="700" fill="${textMain}">탈의</text>
+    <text x="406" y="73" text-anchor="middle" font-size="8.5" fill="${textSub}">(남)</text>
+
+    <rect x="438" y="16" width="66" height="92" rx="4" fill="${roomFill}" stroke="${roomStroke}" stroke-width="1.1" />
+    <text x="471" y="59" text-anchor="middle" font-size="9.5" font-weight="700" fill="${textMain}">탈의·파우더</text>
+    <text x="471" y="73" text-anchor="middle" font-size="8.5" fill="${textSub}">(여)</text>
+
+    <rect x="508" y="16" width="54" height="92" rx="4" fill="${roomFill}" stroke="${roomStroke}" stroke-width="1.1" />
+    <text x="535" y="66" text-anchor="middle" font-size="9.5" font-weight="700" fill="${textMain}">촬영실</text>
+
+    <!-- 중앙 복도 안내 라벨 -->
+    <text x="468" y="134" text-anchor="middle" font-size="9.5" font-weight="700" fill="${muted ? '#94A3B8' : '#475569'}" letter-spacing="1.5">메인 복도</text>
+    <text x="537" y="278" text-anchor="middle" font-size="9" font-weight="700" fill="${muted ? '#94A3B8' : '#475569'}" transform="rotate(-90 537 278)">시술 · 레이저 복도</text>
+
+    <!-- 중앙 하단 직원 준비실 (시술실·레이저실·관리실 중앙 허브 + 이동식 기본 거치 핀) -->
+    <rect x="448" y="414" width="236" height="106" rx="5" fill="${prepFill}" stroke="${prepStroke}" stroke-width="1.4" />
+    <text x="566" y="${prepRoomMobiles.length ? 446 : 464}" text-anchor="middle" font-size="11.5" font-weight="800" fill="${prepInk}">직원 준비실 · 마취 스테이션</text>
+    <text x="566" y="${prepRoomMobiles.length ? 462 : 481}" text-anchor="middle" font-size="9" fill="${textSub}">약물 · 기구 세팅 · 이동식 거치</text>
+    ${
+      !muted && prepRoomMobiles.length > 0
+        ? `<foreignObject x="454" y="472" width="224" height="42">
+             <div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;flex-wrap:wrap;justify-content:center;gap:4px;font-family:'Pretendard',sans-serif;">
+               ${prepRoomMobiles.map((m) => `<span class="tv-svg-mob-pin">🔄 ${esc(m.shortName || m.name.split(' ')[0])} (거치)</span>`).join('')}
+             </div>
+           </foreignObject>`
+        : ''
+    }
+
+    <!-- 우측 관리실 #1/#2 외곽 + 내부 복도 라벨 -->
+    <rect x="714" y="16" width="390" height="228" rx="6" fill="${muted ? '#F8FAFC' : '#F0FDFA'}" stroke="${muted ? '#CBD5E1' : '#5EEAD4'}" stroke-width="1.6" />
+    <rect x="716" y="114" width="386" height="32" fill="#E2E8F0" opacity="0.7" />
+    <text x="909" y="134" text-anchor="middle" font-size="10" font-weight="800" fill="${muted ? '#94A3B8' : '#0F766E'}">피부 관리실 #1 (6베드)${!muted && zsM ? ` · 관리 전체 ${zsM.A}/${zsM.totalRooms} (${zsM.curPct}%)` : ''}</text>
+
+    <rect x="714" y="256" width="390" height="216" rx="6" fill="${muted ? '#F8FAFC' : '#F0FDFA'}" stroke="${muted ? '#CBD5E1' : '#5EEAD4'}" stroke-width="1.6" />
+    <rect x="716" y="350" width="386" height="28" fill="#E2E8F0" opacity="0.7" />
+    <text x="909" y="368" text-anchor="middle" font-size="10" font-weight="800" fill="${muted ? '#94A3B8' : '#0F766E'}">피부 관리실 #2 (6베드)</text>
+
+    <!-- 중앙 시술실 존 프레임 (시1~시3 구역 경계 명확화) -->
+    <rect x="382" y="148" width="136" height="258" rx="6" fill="${muted ? '#F8FAFC' : '#EEF2FF'}" stroke="${muted ? '#CBD5E1' : '#818CF8'}" stroke-width="1.6" />
+    <text x="389" y="162" font-size="10" font-weight="800" fill="${muted ? '#94A3B8' : '#4338CA'}">시술실 존</text>
+    ${!muted && zsP ? `<text x="511" y="162" text-anchor="end" font-size="9.5" font-weight="800" fill="#4338CA">${zsP.A}/${zsP.totalRooms} (${zsP.curPct}%)</text>` : ''}
+
+    <!-- 중앙·상단 레이저실 존 프레임 (레1~레2 + 복도 위 레3 동일 파란 톤 구역 통일) -->
+    <rect x="556" y="148" width="132" height="258" rx="6" fill="${muted ? '#F8FAFC' : '#EFF6FF'}" stroke="${muted ? '#CBD5E1' : '#60A5FA'}" stroke-width="1.6" />
+    <text x="563" y="162" font-size="10" font-weight="800" fill="${muted ? '#94A3B8' : '#1D4ED8'}">레이저실 존</text>
+    ${!muted && zsL ? `<text x="681" y="162" text-anchor="end" font-size="9.5" font-weight="800" fill="#1D4ED8">${zsL.A}/${zsL.totalRooms} (${zsL.curPct}%)</text>` : ''}
+
+    <rect x="562" y="14" width="126" height="96" rx="6" fill="${muted ? '#F8FAFC' : '#EFF6FF'}" stroke="${muted ? '#CBD5E1' : '#60A5FA'}" stroke-width="1.6" />
+
+    <!-- 우측 하단 린넨·보관 + 직원 탈의실 -->
+    <rect x="714" y="478" width="248" height="42" rx="4" fill="${roomFill}" stroke="${roomStroke}" stroke-width="1.1" />
+    <text x="838" y="503" text-anchor="middle" font-size="9.5" font-weight="700" fill="${textSub}">린넨 · 소독 · 기구 보관</text>
+
+    <rect x="966" y="478" width="138" height="42" rx="4" fill="${roomFill}" stroke="${roomStroke}" stroke-width="1.1" />
+    <text x="1035" y="503" text-anchor="middle" font-size="9.5" font-weight="700" fill="${textMain}">직원 탈의실</text>
+  `;
+}
+
+// 전 구역 점유율 · 로비 대기 상단 1줄 요약 바 (로비대기 · 상담실 · 레이저실 · 시술실 · 관리실 5구역 통합)
+function renderZoneOccupancyBar(zoneStats, frontStatus) {
+  const specs = [
+    { key: '레이저실', unit: '실', cls: 'zo-laser' },
+    { key: '시술실', unit: '실', cls: 'zo-proc' },
+    { key: '관리실', unit: '베드', cls: 'zo-care' },
+  ];
+  const fs = frontStatus || { totalInClinic: 0, lobbyTotalCount: 0, lobbyConsultWait: [], lobbyPrepWait: [], consultOccupied: 0, consultTotal: 5, consultPct: 0 };
+  return `
+    <div class="zone-occ-bar is-5col" aria-label="원내 전 구역 실시간 점유 및 대기 현황">
+      <div class="zone-occ-item zo-lobby">
+        <span class="zone-occ-dot"></span>
+        <strong class="zone-occ-name">로비 대기</strong>
+        <span class="zone-occ-ratio num"><strong>${fs.lobbyTotalCount}</strong>명</span>
+        <span class="zone-occ-empty" style="margin-left:auto;">상담${fs.lobbyConsultWait.length} · 준비${fs.lobbyPrepWait.length}</span>
+      </div>
+      <div class="zone-occ-item zo-consult">
+        <span class="zone-occ-dot"></span>
+        <strong class="zone-occ-name">상담실</strong>
+        <span class="zone-occ-ratio num"><strong>${fs.consultOccupied}</strong>/${fs.consultTotal}실</span>
+        <div class="zone-occ-track"><div class="zone-occ-fill" style="width:${Math.min(100, fs.consultPct)}%"></div></div>
+        <span class="zone-occ-pct num">${fs.consultPct}%</span>
+      </div>
+      ${specs
+        .map((sp) => {
+          const st = zoneStats[sp.key] || { A: 0, totalRooms: 0, curPct: 0 };
+          return `
+            <div class="zone-occ-item ${sp.cls}">
+              <span class="zone-occ-dot"></span>
+              <strong class="zone-occ-name">${sp.key}</strong>
+              <span class="zone-occ-ratio num"><strong>${st.A}</strong>/${st.totalRooms}${sp.unit}</span>
+              <div class="zone-occ-track"><div class="zone-occ-fill" style="width:${Math.min(100, st.curPct)}%"></div></div>
+              <span class="zone-occ-pct num">${st.curPct}%</span>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+// 그림형 1:1 건축 평면도 SVG: mode='briefing' | 'tv' | 'full' 모두 동일 1120×536 실측 좌표 공유
 export function renderArchitecturalSvg(state, { highlightRoomId = null, highlightRoomIds = [], highlightLabel = '', manualFocus = false, mode = 'full' } = {}) {
   const s = state.settings;
   const activeCards = state.cards.filter((c) => c.stage === 'active' || c.stage === 'aftercare');
   const hlSet = new Set([...(highlightRoomIds || []), ...(highlightRoomId ? [highlightRoomId] : [])].filter(Boolean));
+  const { zoneStats, pairMap, cardNextZone } = getZoneFlowAndLoad(state);
+  const frontStatus = getFrontAreaStatus(state);
 
-  // 1) 원장 집중 브리핑 전용 초간단 3구역 평면도 (로비/화살표/이동예정/예측포화도 완전 제거!)
+  // 이동식 기기 현재 방 자동 추론 맵핑 (liveRoom 기준 · 직원 준비실 거치도 별도 수집)
+  const mobileByRoom = new Map();
+  const prepRoomMobiles = [];
+  for (const st of getDeviceQueueStats(state)) {
+    const dev = st.device;
+    if (dev.mobility === 'mobile' && st.liveRoom) {
+      if (st.liveRoom.includes('준비실')) {
+        prepRoomMobiles.push(dev);
+      } else {
+        if (!mobileByRoom.has(st.liveRoom)) mobileByRoom.set(st.liveRoom, []);
+        mobileByRoom.get(st.liveRoom).push(dev);
+      }
+    }
+  }
+
+  // 1) 원장 집중 브리핑 전용 — 동일 1:1 건축 도면 위에서 비임상 공간은 연하게, 목표 방만 선명하게 강조!
   if (mode === 'briefing') {
-    const zBoxes = [
-      { zone: '레이저실', x: 14, y: 14, w: 236, h: 286, fill: '#F8FAFC', stroke: '#93C5FD', ink: '#1D4ED8', cols: 2 },
-      { zone: '시술실', x: 268, y: 14, w: 214, h: 286, fill: '#F8FAFC', stroke: '#A5B4FC', ink: '#4338CA', cols: 1 },
-      { zone: '관리실', x: 500, y: 14, w: 246, h: 286, fill: '#F8FAFC', stroke: '#5EEAD4', ink: '#0F766E', cols: 2 },
-    ];
-
-    const tilesHtml = zBoxes
-      .map((zb) => {
-        const zRooms = state.rooms.filter((r) => r.zone === zb.zone);
-        const pad = 10;
-        const topOff = 36;
-        const innerW = zb.w - pad * 2;
-        const innerH = zb.h - topOff - pad;
-        const rows = Math.max(1, Math.ceil(zRooms.length / zb.cols));
-        const gap = 8;
-        const cellW = (innerW - gap * (zb.cols - 1)) / zb.cols;
-        const cellH = Math.min(76, (innerH - gap * (rows - 1)) / rows);
-
-        const roomCells = zRooms
-          .map((r, i) => {
-            const col = i % zb.cols;
-            const row = Math.floor(i / zb.cols);
-            const rx = zb.x + pad + col * (cellW + gap);
-            const ry = zb.y + topOff + row * (cellH + gap);
-            const occupant = activeCards.find((c) => getCardLocation(c) === r.id);
-            const isTarget = highlightRoomId === r.id;
-
-            const fill = isTarget ? '#DC2626' : occupant ? '#E2E8F0' : '#FFFFFF';
-            const stroke = isTarget ? '#991B1B' : occupant ? '#94A3B8' : '#CBD5E1';
-            const sw = isTarget ? 3 : 1.3;
-            const titleFill = isTarget ? '#FFFFFF' : occupant ? '#334155' : '#94A3B8';
-            const subFill = isTarget ? '#FEE2E2' : occupant ? '#475569' : '#CBD5E1';
-
-            return `
-              <g>
-                <rect x="${rx}" y="${ry}" width="${cellW}" height="${cellH}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />
-                <text x="${rx + cellW / 2}" y="${ry + cellH / 2 - (isTarget ? 4 : 2)}" text-anchor="middle" font-size="${isTarget ? 18 : 14}" font-weight="900" fill="${titleFill}">${esc(r.id)}</text>
-                <text x="${rx + cellW / 2}" y="${ry + cellH / 2 + 16}" text-anchor="middle" font-size="${isTarget ? 11.5 : 10}" font-weight="700" fill="${subFill}">
-                  ${isTarget ? '★ 여기로 입실' : occupant ? '재실' : '빈 방'}
-                </text>
-              </g>
-            `;
-          })
-          .join('');
+    const briefTiles = state.rooms
+      .map((r) => {
+        const box = r.svg || { x: 560, y: 152, w: 124, h: 120 };
+        const occupant = activeCards.find((c) => getCardLocation(c) === r.id);
+        const isTarget = highlightRoomId === r.id;
+        const fill = isTarget ? '#DC2626' : occupant ? '#E2E8F0' : '#FFFFFF';
+        const stroke = isTarget ? '#991B1B' : occupant ? '#94A3B8' : '#CBD5E1';
+        const sw = isTarget ? 3.5 : 1.3;
+        const titleFill = isTarget ? '#FFFFFF' : occupant ? '#334155' : '#94A3B8';
+        const subFill = isTarget ? '#FEE2E2' : occupant ? '#475569' : '#CBD5E1';
 
         return `
-          <rect x="${zb.x}" y="${zb.y}" width="${zb.w}" height="${zb.h}" rx="12" fill="${zb.fill}" stroke="${zb.stroke}" stroke-width="2" />
-          <text x="${zb.x + 12}" y="${zb.y + 24}" font-size="13.5" font-weight="800" fill="${zb.ink}">${zb.zone}</text>
-          ${roomCells}
+          <g>
+            <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />
+            <text x="${box.x + box.w / 2}" y="${box.y + box.h / 2 - 4}" text-anchor="middle" font-size="${isTarget ? 18 : 13}" font-weight="900" fill="${titleFill}">${esc(r.id)}</text>
+            <text x="${box.x + box.w / 2}" y="${box.y + box.h / 2 + 15}" text-anchor="middle" font-size="${isTarget ? 11.5 : 9.5}" font-weight="700" fill="${subFill}">
+              ${isTarget ? '★ 여기로 입실' : occupant ? '재실' : '빈 방'}
+            </text>
+          </g>
         `;
       })
       .join('');
 
     return `
       <div class="svg-floorplan-wrap" style="padding:6px;">
-        <svg viewBox="0 0 760 314" class="clinic-svg" style="min-width:520px;" role="img" aria-label="원장 입실 위치 평면도">
-          <rect x="4" y="4" width="752" height="306" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5" />
-          ${tilesHtml}
+        <svg viewBox="0 0 1120 536" class="clinic-svg tv-clinic-svg" role="img" aria-label="원장 입실 위치 건축 평면도">
+          ${renderArchitecturalShell(zoneStats, { muted: true })}
+          ${briefTiles}
         </svg>
       </div>
     `;
   }
 
-  // 2) 전체 관제 평면도 (도면 · 기기 페이지 & 업무 화면 도면 뷰)
-  const { zoneStats, pairMap, cardNextZone } = getZoneFlowAndLoad(state);
+  const zStroke = { 레이저실: '#60A5FA', 시술실: '#818CF8', 관리실: '#2DD4BF' };
+
+  // 2) 실시간 TV 현황판 모드 (read-only, foreignObject 클리핑 + 이동식 기기 핀)
+  if (mode === 'tv') {
+    const tvRoomTiles = state.rooms
+      .map((r) => {
+        const box = r.svg || { x: 560, y: 152, w: 124, h: 120 };
+        const occupant = activeCards.find((c) => getCardLocation(c) === r.id);
+        const procs = occupant ? activeProcs(occupant) : [];
+        const inProg = procs.find((p) => p.status === 'in_progress');
+        const waiting = procs.find((p) => p.status === 'waiting');
+        const nextProc = inProg || waiting || procs.find((p) => p.status !== 'completed');
+        const mobList = mobileByRoom.get(r.id) || [];
+        const devText = (r.devices || []).join('·');
+
+        let fill = '#FFFFFF';
+        let stroke = zStroke[r.zone] || '#CBD5E1';
+        let sw = 1.6;
+        let badgeText = '빈 방';
+        let badgeCls = 'tv-b-empty';
+        let docName = '';
+        let subLine = '';
+
+        if (occupant) {
+          if (inProg) {
+            const est = Number(inProg.expectedMin) || 15;
+            const elapsed = inProg.startMin != null ? Math.max(0, state.simMinutes - inProg.startMin) : 0;
+            const rem = est - elapsed;
+            docName = getDoctorById(state.doctors, inProg.doctorId)?.name || '';
+            if (rem < 0) {
+              fill = '#FFFBEB'; stroke = '#F59E0B'; sw = 2.4;
+              badgeText = `+${Math.abs(rem)}분`; badgeCls = 'tv-b-warn';
+            } else {
+              fill = '#ECFDF5'; stroke = '#0B8A80'; sw = 2.4;
+              badgeText = `${rem}m`; badgeCls = 'tv-b-green';
+            }
+          } else if (waiting) {
+            const cd = getCardCallDelayMin(occupant, state.simMinutes) ?? 0;
+            docName = getDoctorById(state.doctors, waiting.doctorId || occupant.designatedDoctorId)?.name || '';
+            fill = '#EFF6FF'; stroke = '#3B82F6'; sw = 2.4;
+            badgeText = `콜 +${cd}분`; badgeCls = 'tv-b-blue';
+          } else if (occupant.stage === 'aftercare') {
+            fill = '#F0FDFA'; stroke = '#0D9488'; sw = 2.1;
+            badgeText = '후관리'; badgeCls = 'tv-b-teal';
+            subLine = occupant.prescriptionStatus === 'needed' ? '처방대기' : '';
+          } else {
+            const an = getAnesthesiaStatus(occupant, state.simMinutes);
+            fill = an.state === 'expired' ? '#FFFBEB' : '#F8FAFC';
+            stroke = an.state === 'expired' ? '#D97706' : '#94A3B8';
+            sw = 1.9;
+            badgeText = an.state === 'running' ? `마취 ${an.remainMin}m` : an.state === 'expired' ? '마취완료' : '준비중';
+            badgeCls = an.state === 'expired' ? 'tv-b-warn' : 'tv-b-slate';
+          }
+        }
+
+        const mobPinsHtml = mobList
+          .map((m) => `<span class="tv-svg-mob-pin">🔄 ${esc(m.shortName || m.name.split(' ')[0])}</span>`)
+          .join('');
+
+        return `
+          <g>
+            <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />
+            <foreignObject x="${box.x + 2}" y="${box.y + 2}" width="${box.w - 4}" height="${box.h - 4}">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="tv-svg-tile ${box.h <= 86 ? 'is-compact' : ''}">
+                <div class="tv-svg-top">
+                  <span class="tv-svg-id">${esc(r.id)}</span>
+                  <span class="tv-svg-badge ${badgeCls}">${esc(badgeText)}</span>
+                </div>
+                ${
+                  occupant
+                    ? `<div class="tv-svg-cust">${esc(occupant.name)}${docName ? ` · ${esc(docName)}` : ''}</div>
+                       <div class="tv-svg-proc">${esc(nextProc?.name || '후관리')}${subLine ? ` · ${esc(subLine)}` : ''}</div>`
+                    : `<div class="tv-svg-empty">배정 가능</div>`
+                }
+                ${
+                  mobPinsHtml || devText
+                    ? `<div class="tv-svg-foot">${mobPinsHtml}${devText ? `<span class="tv-svg-dev">⚙ ${esc(devText)}</span>` : ''}</div>`
+                    : ''
+                }
+              </div>
+            </foreignObject>
+          </g>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="svg-floorplan-wrap tv-svg-wrap">
+        ${renderZoneOccupancyBar(zoneStats, frontStatus)}
+        <svg viewBox="0 0 1120 536" class="clinic-svg tv-clinic-svg" role="img" aria-label="미용병원 1:1 건축 실시간 TV 평면도">
+          ${renderArchitecturalShell(zoneStats, { muted: false, prepRoomMobiles, frontStatus, clickableConsult: false })}
+          ${tvRoomTiles}
+        </svg>
+      </div>
+    `;
+  }
+
+  // 3) 전체 관제 평면도 (도면 · 매뉴얼 & 업무화면 도면 뷰 — 클릭 모달 + foreignObject + 이동식 기기 핀)
   const showDevices = state.ui.showFloorDevices !== false;
   const showArrows = Boolean(state.ui.showFloorArrows);
-
-  const zColor = {
-    레이저실: { fill: '#EFF6FF', stroke: '#93C5FD', label: '#1D4ED8' },
-    시술실: { fill: '#EEF2FF', stroke: '#A5B4FC', label: '#4338CA' },
-    관리실: { fill: '#F0FDFA', stroke: '#5EEAD4', label: '#0F766E' },
-  };
-
   const fLR = pairMap['레이저실|시술실'] || { aToB: 0, bToA: 0 };
   const fRM = pairMap['시술실|관리실'] || { aToB: 0, bToA: 0 };
   const fLM = pairMap['레이저실|관리실'] || { aToB: 0, bToA: 0 };
 
-  const zoneTitle = (z, x, y, w) => {
-    const st = zoneStats[z];
-    return `
-      <text x="${x + 10}" y="${y + 23}" font-size="12.5" font-weight="800" fill="${zColor[z].label}">${z} (${st.A}/${st.totalRooms})</text>
-      <text x="${x + w - 10}" y="${y + 23}" text-anchor="end" font-size="10.5" font-weight="700" fill="#475569">점유 ${st.curPct}%</text>
-    `;
-  };
-
   const roomSvg = state.rooms
     .map((r) => {
-      const box = r.svg || { x: 240, y: 60, w: 100, h: 75 };
+      const box = r.svg || { x: 560, y: 152, w: 124, h: 120 };
       const occupant = activeCards.find((c) => getCardLocation(c) === r.id);
       const isReassigned = r.defaultZone && r.zone !== r.defaultZone;
       const isHighlight = hlSet.has(r.id);
       const devList = Array.isArray(r.devices) ? r.devices : [];
-      const devText = devList.length ? devList.join('·') : '';
+      const devText = devList.join('·');
+      const mobList = mobileByRoom.get(r.id) || [];
 
       let fill = '#FFFFFF';
-      let stroke = zColor[r.zone]?.stroke || '#CBD5E1';
+      let stroke = zStroke[r.zone] || '#CBD5E1';
       let strokeW = 1.5;
-      let statusTag = '빈 방';
-      let statusColor = '#64748B';
+      let badgeText = '빈 방';
+      let badgeCls = 'tv-b-empty';
 
       if (occupant && !manualFocus) {
         const an = getAnesthesiaStatus(occupant, state.simMinutes);
         const cd = getCardCallDelayMin(occupant, state.simMinutes);
-        const hasWaiting = occupant.procedures.some((p) => p.status === 'waiting');
+        const hasWaiting = activeProcs(occupant).some((p) => p.status === 'waiting');
         const caps = getRoleCaps(state);
         const isAlert =
           (an.state === 'expired' && caps.canSeeAnesthesiaSafetyAlert) ||
           (hasWaiting && cd !== null && cd >= s.slaCallToStartMin);
 
         if (isAlert) {
-          fill = '#FFF1F2'; stroke = '#DC2626'; strokeW = 2.4; statusTag = an.state === 'expired' ? '마취제거' : `콜+${cd}m`; statusColor = '#DC2626';
+          fill = '#FFF1F2'; stroke = '#DC2626'; strokeW = 2.4; badgeText = an.state === 'expired' ? '마취제거' : `콜+${cd}m`; badgeCls = 'tv-b-warn';
         } else if (hasWaiting) {
-          fill = '#EFF6FF'; stroke = '#2563EB'; strokeW = 2.2; statusTag = '콜 대기'; statusColor = '#1D4ED8';
+          fill = '#EFF6FF'; stroke = '#2563EB'; strokeW = 2.2; badgeText = '콜 대기'; badgeCls = 'tv-b-blue';
         } else {
-          fill = '#F0FDFA'; stroke = '#0B8A80'; strokeW = 2; statusTag = getCardStageBadge(occupant); statusColor = '#086E66';
+          fill = '#F0FDFA'; stroke = '#0B8A80'; strokeW = 2; badgeText = getCardStageBadge(occupant); badgeCls = 'tv-b-teal';
         }
       }
 
       if (manualFocus) {
         if (isHighlight) {
-          fill = '#FEF08A'; stroke = '#D97706'; strokeW = 4; statusTag = '선택 기기'; statusColor = '#92400E';
+          fill = '#FEF08A'; stroke = '#D97706'; strokeW = 3.6; badgeText = '선택 기기'; badgeCls = 'tv-b-warn';
         } else {
-          fill = '#F8FAFC'; stroke = '#E2E8F0'; strokeW = 1.1; statusTag = occupant ? '재실' : ''; statusColor = '#CBD5E1';
+          fill = '#F8FAFC'; stroke = '#E2E8F0'; strokeW = 1.1; badgeText = occupant ? '재실' : ''; badgeCls = 'tv-b-empty';
         }
       } else if (isHighlight) {
-        fill = '#FEF3C7'; stroke = '#D97706'; strokeW = 3.4;
+        fill = '#FEF3C7'; stroke = '#D97706'; strokeW = 3.2;
       }
 
       const nextZ = !manualFocus && showArrows && occupant ? cardNextZone[occupant.id] : null;
-      const maxChars = box.w > 130 ? 15 : 10;
-      const tileOpacity = manualFocus && !isHighlight ? '0.32' : '1';
+      const tileOpacity = manualFocus && !isHighlight ? '0.35' : '1';
+      const mobPinsHtml = showDevices
+        ? mobList.map((m) => `<span class="tv-svg-mob-pin">🔄 ${esc(m.shortName || m.name.split(' ')[0])}</span>`).join('')
+        : '';
 
       return `
         <g class="svg-room-tile" data-action="open-floor-room-modal" data-room-id="${esc(r.id)}" style="cursor:pointer;" opacity="${tileOpacity}">
-          <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" />
-          ${isHighlight ? `<circle cx="${box.x + box.w - 11}" cy="${box.y + 11}" r="6" fill="#D97706" />` : ''}
-          <text x="${box.x + 7}" y="${box.y + 18}" font-size="${isHighlight && manualFocus ? 14 : 12}" font-weight="900" fill="${isHighlight && manualFocus ? '#78350F' : '#13222E'}">${esc(r.id)}${isReassigned ? '*' : ''}</text>
-          ${statusTag ? `<text x="${box.x + box.w - (isHighlight ? 21 : 7)}" y="${box.y + 18}" text-anchor="end" font-size="9.5" font-weight="700" fill="${statusColor}">${esc(statusTag)}</text>` : ''}
-          ${
-            manualFocus && isHighlight
-              ? `<rect x="${box.x + 5}" y="${box.y + 26}" width="${box.w - 10}" height="24" rx="5" fill="#D97706" />
-                 <text x="${box.x + box.w / 2}" y="${box.y + 42}" text-anchor="middle" font-size="10.5" font-weight="900" fill="#FFFFFF">${esc((highlightLabel || devText || r.id).slice(0, maxChars))}</text>`
-              : !manualFocus && occupant
-              ? `<text x="${box.x + 7}" y="${box.y + 36}" font-size="10.5" font-weight="800" fill="#0F172A">#${esc(occupant.chartNo)} ${esc(occupant.name.slice(0, 6))}</text>
-                 <text x="${box.x + 7}" y="${box.y + 51}" font-size="9.2" fill="#475569">${esc((occupant.procedures.find((p) => p.status !== 'completed')?.name || '후관리').slice(0, maxChars))}</text>`
-              : !manualFocus
-              ? `<text x="${box.x + 7}" y="${box.y + 39}" font-size="10" fill="#94A3B8">${isReassigned ? `용도: ${esc(r.zone)}` : '배정 가능'}</text>`
-              : ''
-          }
-          ${
-            showDevices && devText
-              ? `<rect x="${box.x + 5}" y="${box.y + box.h - 21}" width="${box.w - 10}" height="16" rx="4" fill="${isHighlight && manualFocus ? '#FEF9C3' : '#F1F5F9'}" />
-                 <text x="${box.x + 9}" y="${box.y + box.h - 10}" font-size="8.8" font-weight="700" fill="${isHighlight && manualFocus ? '#78350F' : '#334155'}">⚙ ${esc(devText.slice(0, maxChars + 1))}</text>`
-              : nextZ
-              ? `<text x="${box.x + 7}" y="${box.y + box.h - 7}" font-size="9.2" font-weight="800" fill="#4F46E5">→ ${esc(nextZ)}</text>`
-              : ''
-          }
+          <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" />
+          <foreignObject x="${box.x + 2}" y="${box.y + 2}" width="${box.w - 4}" height="${box.h - 4}">
+            <div xmlns="http://www.w3.org/1999/xhtml" class="tv-svg-tile ${box.h <= 86 ? 'is-compact' : ''}">
+              <div class="tv-svg-top">
+                <span class="tv-svg-id">${esc(r.id)}${isReassigned ? '*' : ''}</span>
+                ${badgeText ? `<span class="tv-svg-badge ${badgeCls}">${esc(badgeText)}</span>` : ''}
+              </div>
+              ${
+                manualFocus && isHighlight
+                  ? `<div class="tv-svg-focus-pill">${esc(highlightLabel || devText || r.id)}</div>`
+                  : !manualFocus && occupant
+                  ? `<div class="tv-svg-cust">#${esc(occupant.chartNo)} ${esc(occupant.name)}</div>
+                     <div class="tv-svg-proc">${esc(activeProcs(occupant).find((p) => p.status !== 'completed')?.name || '후관리')}</div>`
+                  : !manualFocus
+                  ? `<div class="tv-svg-empty">${isReassigned ? `용도: ${esc(r.zone)}` : '배정 가능'}</div>`
+                  : ''
+              }
+              ${
+                nextZ
+                  ? `<div class="tv-svg-next">→ ${esc(nextZ)}</div>`
+                  : showDevices && (mobPinsHtml || devText)
+                  ? `<div class="tv-svg-foot">${mobPinsHtml}${devText ? `<span class="tv-svg-dev">⚙ ${esc(devText)}</span>` : ''}</div>`
+                  : ''
+              }
+            </div>
+          </foreignObject>
         </g>
       `;
     })
@@ -200,77 +510,20 @@ export function renderArchitecturalSvg(state, { highlightRoomId = null, highligh
 
   const arrowsSvg = showArrows
     ? `
-      <line x1="468" y1="138" x2="498" y2="138" stroke="${fLR.aToB > 0 ? '#4F46E5' : '#CBD5E1'}" stroke-width="${fLR.aToB > 0 ? 3 : 1.5}" marker-end="url(#${fLR.aToB > 0 ? 'arrow-active' : 'arrow-muted'})" />
-      <line x1="498" y1="186" x2="468" y2="186" stroke="${fLR.bToA > 0 ? '#4F46E5' : '#CBD5E1'}" stroke-width="${fLR.bToA > 0 ? 3 : 1.5}" marker-end="url(#${fLR.bToA > 0 ? 'arrow-active' : 'arrow-muted'})" />
-      <rect x="466" y="112" width="36" height="19" rx="9" fill="${fLR.aToB > 0 ? '#4F46E5' : '#E2E8F0'}" />
-      <text x="484" y="125" text-anchor="middle" font-size="10" font-weight="800" fill="${fLR.aToB > 0 ? '#fff' : '#64748B'}">${fLR.aToB}명→</text>
-      <rect x="466" y="194" width="36" height="19" rx="9" fill="${fLR.bToA > 0 ? '#4F46E5' : '#E2E8F0'}" />
-      <text x="484" y="207" text-anchor="middle" font-size="10" font-weight="800" fill="${fLR.bToA > 0 ? '#fff' : '#64748B'}">←${fLR.bToA}명</text>
-
-      <line x1="678" y1="138" x2="710" y2="138" stroke="${fRM.aToB > 0 ? '#4F46E5' : '#CBD5E1'}" stroke-width="${fRM.aToB > 0 ? 3 : 1.5}" marker-end="url(#${fRM.aToB > 0 ? 'arrow-active' : 'arrow-muted'})" />
-      <line x1="710" y1="186" x2="678" y2="186" stroke="${fRM.bToA > 0 ? '#4F46E5' : '#CBD5E1'}" stroke-width="${fRM.bToA > 0 ? 3 : 1.5}" marker-end="url(#${fRM.bToA > 0 ? 'arrow-active' : 'arrow-muted'})" />
-      <rect x="676" y="112" width="38" height="19" rx="9" fill="${fRM.aToB > 0 ? '#4F46E5' : '#E2E8F0'}" />
-      <text x="695" y="125" text-anchor="middle" font-size="10" font-weight="800" fill="${fRM.aToB > 0 ? '#fff' : '#64748B'}">${fRM.aToB}명→</text>
-      <rect x="676" y="194" width="38" height="19" rx="9" fill="${fRM.bToA > 0 ? '#4F46E5' : '#E2E8F0'}" />
-      <text x="695" y="207" text-anchor="middle" font-size="10" font-weight="800" fill="${fRM.bToA > 0 ? '#fff' : '#64748B'}">←${fRM.bToA}명</text>
-
-      <path d="M 348 346 L 348 388 L 840 388 L 840 348" fill="none" stroke="${fLM.aToB > 0 ? '#4F46E5' : '#CBD5E1'}" stroke-width="${fLM.aToB > 0 ? 2.4 : 1.4}" marker-end="url(#${fLM.aToB > 0 ? 'arrow-active' : 'arrow-muted'})" />
-      <path d="M 814 346 L 814 414 L 374 414 L 374 348" fill="none" stroke="${fLM.bToA > 0 ? '#4F46E5' : '#CBD5E1'}" stroke-width="${fLM.bToA > 0 ? 2.4 : 1.4}" marker-end="url(#${fLM.bToA > 0 ? 'arrow-active' : 'arrow-muted'})" />
-      <rect x="524" y="376" width="136" height="22" rx="11" fill="${fLM.aToB > 0 ? '#4F46E5' : '#E2E8F0'}" />
-      <text x="592" y="391" text-anchor="middle" font-size="10.5" font-weight="800" fill="${fLM.aToB > 0 ? '#fff' : '#64748B'}">레이저 → 관리 ${fLM.aToB}명</text>
-      <rect x="524" y="403" width="136" height="22" rx="11" fill="${fLM.bToA > 0 ? '#4F46E5' : '#E2E8F0'}" />
-      <text x="592" y="418" text-anchor="middle" font-size="10.5" font-weight="800" fill="${fLM.bToA > 0 ? '#fff' : '#64748B'}">관리 → 레이저 ${fLM.bToA}명</text>
+      <g>
+        <rect x="448" y="116" width="234" height="26" rx="13" fill="#FFFFFF" stroke="#6366F1" stroke-width="1.4" />
+        <text x="565" y="133" text-anchor="middle" font-size="10" font-weight="800" fill="#4338CA">
+          레→시 ${fLR.aToB} · 시→레 ${fLR.bToA} | 시→관 ${fRM.aToB} | 레→관 ${fLM.aToB}
+        </text>
+      </g>
     `
     : '';
 
-  const svgHeight = showArrows ? 442 : 368;
-
   return `
     <div class="svg-floorplan-wrap">
-      <svg viewBox="0 0 980 ${svgHeight}" class="clinic-svg" role="img" aria-label="미용병원 실시간 평면도 및 기기 배치">
-        <defs>
-          <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#4F46E5" />
-          </marker>
-          <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#CBD5E1" />
-          </marker>
-        </defs>
-
-        <rect x="8" y="8" width="964" height="${svgHeight - 16}" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="2" />
-
-        <!-- Left Support Wing -->
-        <rect x="20" y="20" width="194" height="162" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-dasharray="4 3" />
-        <text x="32" y="42" font-size="12" font-weight="800" fill="#475569">로비 · 접수 데스크</text>
-        <text x="32" y="62" font-size="10.5" fill="#64748B">입구(ENT) · 대기 라운지</text>
-        <rect x="32" y="76" width="170" height="40" rx="6" fill="#F1F5F9" stroke="#E2E8F0" />
-        <text x="117" y="100" text-anchor="middle" font-size="11" font-weight="700" fill="#334155">수납 · 처방전 전달 데스크</text>
-        <rect x="32" y="124" width="82" height="44" rx="6" fill="#FEF9C3" stroke="#FDE047" />
-        <text x="73" y="150" text-anchor="middle" font-size="10.5" font-weight="700" fill="#854D0E">상담실 1~2</text>
-        <rect x="120" y="124" width="82" height="44" rx="6" fill="#FEF9C3" stroke="#FDE047" />
-        <text x="161" y="150" text-anchor="middle" font-size="10.5" font-weight="700" fill="#854D0E">상담실 3~4</text>
-
-        <rect x="20" y="192" width="194" height="152" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-dasharray="4 3" />
-        <text x="32" y="214" font-size="12" font-weight="800" fill="#475569">파우더 · 세안 · 의국</text>
-        <rect x="32" y="226" width="170" height="44" rx="6" fill="#F0FDF4" stroke="#BBF7D0" />
-        <text x="117" y="252" text-anchor="middle" font-size="10.5" font-weight="700" fill="#166534">세안실 · 파우더 · 탈의실</text>
-        <rect x="32" y="278" width="170" height="52" rx="6" fill="#EFF6FF" stroke="#BFDBFE" />
-        <text x="117" y="308" text-anchor="middle" font-size="11" font-weight="800" fill="#1E40AF">원장실 · 의국</text>
-
-        <!-- Zone 1: 레이저실 -->
-        <rect x="228" y="20" width="240" height="324" rx="12" fill="${zColor['레이저실'].fill}" stroke="${zColor['레이저실'].stroke}" stroke-width="1.8" />
-        ${zoneTitle('레이저실', 228, 20, 240)}
-
-        <!-- Zone 2: 시술실 -->
-        <rect x="500" y="20" width="178" height="324" rx="12" fill="${zColor['시술실'].fill}" stroke="${zColor['시술실'].stroke}" stroke-width="1.8" />
-        ${zoneTitle('시술실', 500, 20, 178)}
-        <rect x="512" y="302" width="154" height="32" rx="6" fill="#FFFFFF" stroke="#C7D2FE" stroke-dasharray="3 2" />
-        <text x="589" y="322" text-anchor="middle" font-size="10.5" font-weight="700" fill="#4338CA">통합준비 · 마취 스테이션</text>
-
-        <!-- Zone 3: 관리실 -->
-        <rect x="712" y="20" width="256" height="324" rx="12" fill="${zColor['관리실'].fill}" stroke="${zColor['관리실'].stroke}" stroke-width="1.8" />
-        ${zoneTitle('관리실', 712, 20, 256)}
-
+      ${renderZoneOccupancyBar(zoneStats, frontStatus)}
+      <svg viewBox="0 0 1120 536" class="clinic-svg tv-clinic-svg" role="img" aria-label="미용병원 1:1 건축 평면도 및 기기 배치">
+        ${renderArchitecturalShell(zoneStats, { muted: false, prepRoomMobiles, frontStatus, clickableConsult: true })}
         ${roomSvg}
         ${arrowsSvg}
       </svg>
@@ -278,7 +531,314 @@ export function renderArchitecturalSvg(state, { highlightRoomId = null, highligh
   `;
 }
 
-// 도면 · 기기 · 직군별 시술 매뉴얼 뷰 (좌우 2단 + 매뉴얼 집중 모드)
+// 간호·관리팀 전용 업무 화면 상단 1줄 기기 현황 바 (탭 이동 없이 가능/사용중/투입예정 확인 + 1탭 반납·투입)
+export function renderNurseDeviceBar(state, caps) {
+  if (!caps?.canOperatePrep) return '';
+  const stats = getDeviceQueueStats(state);
+  const availCnt = stats.filter((d) => !d.inUse).length;
+  const busyCnt = stats.filter((d) => Boolean(d.inUse)).length;
+  const stagedCnt = stats.filter((d) => !d.inUse && Boolean(d.staged)).length;
+  const collapsed = Boolean(state.ui.nurseDeviceBarCollapsed);
+  const offline = isOfflineLocked(state);
+
+  return `
+    <div class="nurse-dev-bar">
+      <div class="nurse-dev-bar-head">
+        <button class="nurse-dev-toggle" data-action="toggle-nurse-dev-bar">
+          <span>${collapsed ? '▸' : '▾'} ⚙ 실물 기기 실시간 현황</span>
+          <span class="badge badge-green num">가능 ${availCnt}/${stats.length}</span>
+          ${busyCnt > 0 ? `<span class="badge badge-amber num">사용중 ${busyCnt}</span>` : ''}
+          ${stagedCnt > 0 ? `<span class="badge badge-combo num">투입예정 ${stagedCnt}</span>` : ''}
+        </button>
+        <span style="font-size:11px;color:var(--ink-muted);">묶음 시술 A 종료 시 <strong>[반납]</strong> 1탭 → A 즉시 가능 · 다음 기기 자동 투입</span>
+      </div>
+      ${
+        collapsed
+          ? ''
+          : `<div class="nurse-dev-chip-wrap">
+               ${stats
+                 .map((st) => {
+                   const dev = st.device;
+                   const isMob = dev.mobility === 'mobile';
+                   const busy = Boolean(st.inUse);
+                   const staged = !busy && Boolean(st.staged);
+                   const loc = st.liveRoom || '-';
+                   const cls = st.hasConflict ? 'is-conflict' : busy ? 'is-busy' : staged ? 'is-staged' : 'is-free';
+                   const stTxt = st.hasConflict
+                     ? `충돌(${st.inUseCount})`
+                     : busy
+                     ? `중 ${st.inUse.overtimeMin > 0 ? `+${st.inUse.overtimeMin}m` : `${st.inUse.remainMin}m`}`
+                     : staged
+                     ? `예정(${st.staged.room})`
+                     : '가능';
+                   return `
+                     <div class="nurse-dev-chip ${cls}" title="${esc(dev.name)} · 기본거치 ${esc(st.homeLocation || '-')} · 대기 ${st.totalWaitingPatients}명(${st.totalWorkloadMin}분)">
+                       <span class="dev-mini-dot"></span>
+                       <strong>${esc(dev.shortName || dev.name)}</strong>
+                       <span class="tv-dev-loc ${isMob ? 'is-mob' : ''}">${isMob ? '🔄' : ''}${esc(loc)}</span>
+                       <span class="tv-dev-st">${esc(stTxt)}</span>
+                       <span class="tv-dev-q num">${st.totalWaitingPatients}명·${st.totalWorkloadMin}m</span>
+                       ${
+                         busy
+                           ? `<button class="btn-dev-act is-release" data-action="release-device-proc" data-card-id="${esc(st.inUse.cardId)}" data-uid="${esc(st.inUse.uid)}" data-device-id="${esc(dev.id)}" ${offline ? 'disabled' : ''} title="이 기기 사용 완료 → 즉시 반납(가능) 및 묶음 다음 기기 자동 투입">반납</button>`
+                           : staged
+                           ? `<button class="btn-dev-act is-stage" data-action="activate-device-proc" data-card-id="${esc(st.staged.cardId)}" data-uid="${esc(st.staged.uid)}" data-device-id="${esc(dev.id)}" ${offline ? 'disabled' : ''} title="이 기기를 해당 방으로 즉시 투입(사용 중 전환)">투입</button>`
+                           : ''
+                       }
+                     </div>
+                   `;
+                 })
+                 .join('')}
+             </div>`
+      }
+    </div>
+  `;
+}
+
+// 실물 기기 실시간 현황 초압축 타일 그리드 (20대 이상 확장 대응 · 단일 자동 + 묶음 1탭 반납/투입)
+function renderDeviceQueuePanel(state) {
+  const caps = getRoleCaps(state);
+  const stats = getDeviceQueueStats(state);
+  const availCnt = stats.filter((d) => !d.inUse).length;
+  const offline = isOfflineLocked(state);
+  return `
+    <section class="panel" style="padding:11px 13px;margin-top:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:13.5px;">⚙ 실물 기기 현황</strong>
+          <span class="badge badge-green num">가능 ${availCnt}/${stats.length}</span>
+          <span style="font-size:11px;color:var(--ink-muted);">
+            단일 시술 자동 추적 · 묶음 시술은 1순위만 사용중(후속은 투입예정)${caps.canOperatePrep ? ' · 간호/관리 1탭 반납·투입 가능' : ''}
+          </span>
+        </div>
+        ${caps.canSeeAdminMaster ? `<span style="font-size:11px;color:var(--ink-muted);">기본 거치 위치·반납 정책은 [설정·관리 → 관리자 마스터]에서 변경</span>` : ''}
+      </div>
+      <div class="dev-mini-grid">
+        ${stats
+          .map((st) => {
+            const dev = st.device;
+            const isMobile = dev.mobility === 'mobile';
+            const busy = Boolean(st.inUse);
+            const staged = !busy && Boolean(st.staged);
+            const locText = st.liveRoom || '-';
+            const stateText = st.hasConflict
+              ? `충돌(${st.inUseCount})`
+              : busy
+              ? st.inUse.overtimeMin > 0
+                ? `시술중 +${st.inUse.overtimeMin}m`
+                : `시술중 ${st.inUse.remainMin}m`
+              : staged
+              ? `투입예정 ${st.staged.room}`
+              : '가능';
+            const waitText =
+              st.totalWaitingPatients > 0
+                ? `대기 ${st.totalWaitingPatients}명${st.stagedList.length > 0 ? ` (예정${st.stagedList.length})` : st.readyPatientCount > 0 ? ` (즉시${st.readyPatientCount})` : ''}`
+                : '대기 0명';
+            const polText = isMobile
+              ? st.returnPolicy === 'stay_last'
+                ? '반납 시 마지막 방 유지'
+                : `반납 시 ${st.homeLocation || '기본 위치'} 복귀`
+              : `고정 ${st.homeLocation || '-'}`;
+            const tipParts = [
+              `${dev.name} (${polText})`,
+              busy ? `사용중: ${st.inUseList.map((u) => `${u.room} ${u.name}(${u.doctorName})`).join(', ')}` : staged ? `투입예정: ${st.staged.room} ${st.staged.name}` : '현재 사용 가능',
+              `즉시 대기 ${st.readyPatientCount}명(${st.readyMin}분) · 준비중 ${st.prepPatientCount}명(${st.prepMin}분)`,
+            ];
+            return `
+              <div class="dev-mini-card ${st.hasConflict ? 'is-conflict' : busy ? 'is-busy' : staged ? 'is-staged' : 'is-free'}" title="${esc(tipParts.join(' / '))}">
+                <div class="dev-mini-top">
+                  <span class="dev-mini-dot"></span>
+                  <strong class="dev-mini-name">${esc(dev.shortName || dev.name)}</strong>
+                  <span class="dev-mini-loc ${isMobile ? 'is-mobile' : ''}">${isMobile ? '🔄' : ''}${esc(locText)}</span>
+                  <span class="dev-mini-st">${esc(stateText)}</span>
+                </div>
+                <div class="dev-mini-sub">
+                  <span>${esc(waitText)}</span>
+                  <div style="display:flex;align-items:center;gap:5px;">
+                    <strong class="num ${st.totalWorkloadMin >= 40 ? 'is-heavy' : st.totalWorkloadMin >= 20 ? 'is-mid' : ''}">
+                      ${st.totalWorkloadMin > 0 ? `예상 ${st.totalWorkloadMin}분` : '0분'}
+                    </strong>
+                    ${
+                      caps.canOperatePrep && busy
+                        ? `<button class="btn-dev-act is-release" data-action="release-device-proc" data-card-id="${esc(st.inUse.cardId)}" data-uid="${esc(st.inUse.uid)}" data-device-id="${esc(dev.id)}" ${offline ? 'disabled' : ''}>반납</button>`
+                        : caps.canOperatePrep && staged
+                        ? `<button class="btn-dev-act is-stage" data-action="activate-device-proc" data-card-id="${esc(st.staged.cardId)}" data-uid="${esc(st.staged.uid)}" data-device-id="${esc(dev.id)}" ${offline ? 'disabled' : ''}>투입</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    </section>
+  `;
+}
+
+// 독립 읽기 전용 실시간 TV 현황판 뷰 (?tv=1) — 상단 전체폭 1:1 건축 평면도 + 하단 초압축 2단 스트립
+export function renderTvBoardView(state) {
+  const s = state.settings;
+  const offline = isOfflineLocked(state);
+  const validCards = state.cards.filter((c) => c.stage !== 'cancelled' && c.stage !== 'completed');
+  const primaryStage = (c) => {
+    if (c.stage === 'aftercare') return 'aftercare';
+    if (c.stage !== 'active') return c.stage;
+    const procs = activeProcs(c);
+    if (procs.some((p) => p.status === 'in_progress')) return 'in_progress';
+    if (procs.some((p) => p.status === 'waiting')) return 'waiting';
+    return 'prep';
+  };
+  const inProgCards = validCards.filter((c) => primaryStage(c) === 'in_progress');
+  const waitingCards = validCards.filter((c) => primaryStage(c) === 'waiting');
+  const prepCards = validCards.filter((c) => primaryStage(c) === 'prep');
+  const aftercareCards = validCards.filter((c) => primaryStage(c) === 'aftercare');
+
+  const frontStatus = getFrontAreaStatus(state);
+  const alerts = [];
+  for (const [roomId, info] of frontStatus.consultByRoom.entries()) {
+    if (info.isOverTarget) {
+      alerts.push({ level: 'warn', text: `상담 ${info.elapsedMin}m · ${roomId} ${info.card.name}` });
+    }
+  }
+  for (const w of frontStatus.lobbyConsultWait) {
+    if (w.waitMin >= 10) alerts.push({ level: 'warn', text: `로비대기 ${w.waitMin}m · ${w.card.name}` });
+  }
+  for (const c of validCards) {
+    const loc = getCardLocation(c) || '미정';
+    const procs = activeProcs(c);
+    for (const p of procs) {
+      if (p.status === 'in_progress' && p.startMin != null) {
+        const est = Number(p.expectedMin) || 15;
+        const over = state.simMinutes - (p.startMin + est);
+        if (over > 0) alerts.push({ level: 'warn', text: `초과 +${over}분 · ${loc} ${c.name}` });
+      }
+      if (p.status !== 'completed' && p.holdUrgent) {
+        alerts.push({ level: 'danger', text: `보류 · ${loc} ${c.name}` });
+      }
+    }
+    const outRisk = getOuttimeRisk(c, state.simMinutes, s);
+    if (outRisk.level === 'danger') {
+      alerts.push({ level: 'danger', text: `아웃타임 ${outRisk.label} · ${loc} ${c.name}` });
+    }
+  }
+
+  const { cardNextZone } = getZoneFlowAndLoad(state);
+  const movingQueue = validCards
+    .filter((c) => (c.stage === 'active' || c.stage === 'aftercare') && cardNextZone[c.id])
+    .slice(0, 6);
+
+  const allDevStats = getDeviceQueueStats(state);
+  const mobileDevs = allDevStats.filter((d) => d.device.mobility === 'mobile');
+  const fixedDevs = allDevStats.filter((d) => d.device.mobility !== 'mobile');
+  const availDevCount = allDevStats.filter((d) => !d.inUse).length;
+
+  return `
+    <div class="tv-shell">
+      <header class="tv-header">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <strong style="font-size:16.5px;letter-spacing:-0.02em;">📺 클리닉 플로우 실시간 현황판</strong>
+          <span class="badge badge-slate">원내 직원 · 원장실 전용</span>
+          <span class="badge badge-slate num">${APP_VERSION}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="badge badge-slate num" style="font-size:12px;padding:3px 8px;font-weight:900;">원내 ${frontStatus.totalInClinic}명</span>
+          <span class="badge badge-amber num" style="font-size:12px;padding:3px 8px;">로비대기 ${frontStatus.lobbyTotalCount}</span>
+          <span class="badge badge-combo num" style="font-size:12px;padding:3px 8px;">상담중 ${frontStatus.consultOccupied}/${frontStatus.consultTotal}</span>
+          <span class="badge badge-green num" style="font-size:12px;padding:3px 8px;">시술중 ${inProgCards.length}</span>
+          <span class="badge badge-nurse num" style="font-size:12px;padding:3px 8px;">시술대기 ${waitingCards.length}</span>
+          <span class="badge badge-amber num" style="font-size:12px;padding:3px 8px;">준비중 ${prepCards.length}</span>
+          <span class="badge badge-esthetic num" style="font-size:12px;padding:3px 8px;">후관리 ${aftercareCards.length}</span>
+          <span class="num" style="font-size:18px;font-weight:900;color:var(--accent-teal-dark);padding:0 4px;">${fmtMin(state.simMinutes)}</span>
+          <span class="num" style="font-size:11px;color:var(--ink-muted);">갱신 ${fmtMin(state.lastSyncMin)}</span>
+          <a href="./" class="btn btn-xs">일반 화면으로</a>
+        </div>
+      </header>
+
+      ${
+        offline
+          ? `<div class="sla-banner danger" style="margin-bottom:4px;">
+               연결 끊김 — 마지막 갱신 ${fmtMin(state.lastSyncMin)} (실시간 동기화 중단 상태)
+             </div>`
+          : ''
+      }
+
+      <!-- 상단 100% 전체 폭 1:1 건축 평면도 -->
+      <div class="tv-floor-main">
+        ${renderArchitecturalSvg(state, { mode: 'tv' })}
+      </div>
+
+      <!-- 하단 초압축 2단 스트립 (20대 확장 대응 5요소 기기 칩 + 시술대기·이동예정·우선확인) -->
+      <div class="tv-bottom-strip">
+        <section class="panel tv-strip-card">
+          <div class="tv-strip-head">
+            <strong>⚙ 기기 현황 (이름 · 위치 · 상태 · 대기 · 총시간)</strong>
+            <span class="badge badge-green num">가능 ${availDevCount}/${allDevStats.length}</span>
+          </div>
+          <div class="tv-dev-chip-grid">
+            ${[...mobileDevs, ...fixedDevs]
+              .map((d) => {
+                const dev = d.device;
+                const isMob = dev.mobility === 'mobile';
+                const busy = Boolean(d.inUse);
+                const staged = !busy && Boolean(d.staged);
+                const loc = d.liveRoom || '-';
+                const stTxt = d.hasConflict
+                  ? '충돌'
+                  : busy
+                  ? `중 ${d.inUse.overtimeMin > 0 ? `+${d.inUse.overtimeMin}m` : `${d.inUse.remainMin}m`}`
+                  : staged
+                  ? `예정(${d.staged.room})`
+                  : '가능';
+                return `<span class="tv-dev-mini ${d.hasConflict ? 'is-conflict' : busy ? 'is-busy' : staged ? 'is-staged' : 'is-free'} ${isMob ? 'is-mob' : ''}">
+                  <span class="dev-mini-dot"></span>
+                  <strong>${esc(dev.shortName || dev.name)}</strong>
+                  <span class="tv-dev-loc">${isMob ? '🔄' : ''}${esc(loc)}</span>
+                  <span class="tv-dev-st">${esc(stTxt)}</span>
+                  <span class="tv-dev-q num">${d.totalWaitingPatients}명·${d.totalWorkloadMin}m</span>
+                </span>`;
+              })
+              .join('')}
+          </div>
+        </section>
+
+        <section class="panel tv-strip-card">
+          <div class="tv-strip-head">
+            <strong>시술대기 · 이동 예정 · 우선 확인</strong>
+            <div style="display:flex;gap:4px;">
+              <span class="badge badge-nurse num">대기 ${waitingCards.length}</span>
+              ${alerts.length > 0 ? `<span class="badge badge-rose num">확인 ${alerts.length}</span>` : ''}
+            </div>
+          </div>
+          <div class="tv-chip-row">
+            ${
+              waitingCards.length === 0 && movingQueue.length === 0 && alerts.length === 0
+                ? `<span style="font-size:11.5px;color:var(--ink-muted);">현재 대기·이동 예정 및 우선 확인 항목이 없습니다.</span>`
+                : `${waitingCards
+                    .slice(0, 6)
+                    .map((c) => {
+                      const cd = getCardCallDelayMin(c, state.simMinutes) ?? 0;
+                      const doc = getDoctorById(state.doctors, c.designatedDoctorId)?.name || '공용';
+                      return `<span class="tv-wait-chip"><strong>${esc(getCardLocation(c) || '-')}</strong> ${esc(c.name)}(${esc(doc)}) <span class="num">+${cd}분</span></span>`;
+                    })
+                    .join('')}
+                  ${movingQueue
+                    .slice(0, 5)
+                    .map((c) => `<span class="tv-move-chip">${esc(c.name)} ${esc(getCardLocation(c) || '-')}→<strong>${esc(cardNextZone[c.id])}</strong></span>`)
+                    .join('')}
+                  ${alerts
+                    .slice(0, 4)
+                    .map((a) => `<span class="tv-alert-chip ${a.level === 'danger' ? 'is-danger' : 'is-warn'}">${esc(a.text)}</span>`)
+                    .join('')}`
+            }
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+}
+
+// 도면 · 기기 · 직군별 시술 매뉴얼 뷰 (좌우 2단 + 매뉴얼 집중 모드 + 실물 기기 2단 큐)
 export function renderRoomsView(state, { embedded = false } = {}) {
   const caps = getRoleCaps(state);
   const s = state.settings;
@@ -286,7 +846,7 @@ export function renderRoomsView(state, { embedded = false } = {}) {
   const roleDoc = state.manualsByRole?.[activeRole] || { version: 1, items: [], history: [] };
   const selectedManual = roleDoc.items.find((x) => x.id === state.ui.selectedManualId) || roleDoc.items[0] || null;
 
-  // 선택된 매뉴얼의 고정 방 또는 이동 구간 방(예: 레4 ↔ 레6) 모두 강조
+  // 선택된 매뉴얼의 고정 방 또는 이동 구간 방(예: 레1 ↔ 레3) 모두 강조
   const highlightRoomIds = [];
   if (!embedded && selectedManual) {
     if (selectedManual.mobility === 'fixed' && selectedManual.roomId) {
@@ -314,7 +874,8 @@ export function renderRoomsView(state, { embedded = false } = {}) {
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           ${
             !embedded
-              ? `<label style="font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:4px;cursor:pointer;padding:3px 8px;border-radius:6px;background:${manualFocus ? '#FEF3C7' : 'var(--bg-subtle)'};border:1px solid ${manualFocus ? '#F59E0B' : 'var(--border-light)'};">
+              ? `<button class="btn btn-xs btn-primary" data-action="open-tv-window" title="원내 직원실·원장실 모니터용 독립 실시간 현황판 창을 엽니다">📺 TV 현황판 새 창</button>
+                 <label style="font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:4px;cursor:pointer;padding:3px 8px;border-radius:6px;background:${manualFocus ? '#FEF3C7' : 'var(--bg-subtle)'};border:1px solid ${manualFocus ? '#F59E0B' : 'var(--border-light)'};">
                    <input type="checkbox" data-action="toggle-manual-focus" ${manualFocus ? 'checked' : ''} /> 매뉴얼 집중 (환자 흐리게)
                  </label>`
               : ''
@@ -337,10 +898,11 @@ export function renderRoomsView(state, { embedded = false } = {}) {
 
       ${
         embedded
-          ? renderArchitecturalSvg(state, { mode: 'full' })
+          ? `${renderArchitecturalSvg(state, { mode: 'full' })}${renderDeviceQueuePanel(state)}`
           : `<div class="rooms-manual-layout">
                <div>
                  ${renderArchitecturalSvg(state, { highlightRoomIds, highlightLabel: selectedManual?.name || '', manualFocus, mode: 'full' })}
+                 ${renderDeviceQueuePanel(state)}
                </div>
                <div class="rooms-manual-side">
                  ${renderRoleManualsSection(state, caps, activeRole, roleDoc, selectedManual)}
@@ -467,7 +1029,7 @@ export function renderRecordsView(state) {
   const docSummary = visibleDoctors.map((d) => {
     const items = [];
     for (const c of valid) {
-      for (const p of c.procedures) {
+      for (const p of activeProcs(c)) {
         if (p.status === 'completed' && p.doctorId === d.id) items.push({ card: c, proc: p });
       }
     }
@@ -572,11 +1134,15 @@ export function renderRecordsView(state) {
               ${followupCards
                 .map((c) => {
                   const wf = getCardWaterfall(c, state.simMinutes, state.settings);
+                  const disps = getCardDispositions(c);
                   return `
                     <tr>
                       <td><strong>#${esc(c.chartNo)} ${esc(c.name)}</strong></td>
                       <td><span class="badge badge-slate">${esc(getCardStageBadge(c))}</span></td>
-                      <td>${esc(c.procedures.map((p) => `${p.name}(${p.optionLabel})`).join(' + '))}</td>
+                      <td>
+                        ${esc(activeProcs(c).map((p) => `${p.name}(${p.optionLabel})`).join(' + ') || '-')}
+                        ${disps.map((d) => `<span class="badge ${d.disposition === 'deferred' ? 'badge-amber' : 'badge-rose'}" style="margin-left:3px;">${d.disposition === 'deferred' ? '이월' : '부분취소'}: ${esc(d.name)}</span>`).join('')}
+                      </td>
                       <td>
                         <span class="badge ${c.prescriptionStatus === 'needed' ? 'badge-rose' : c.prescriptionStatus === 'entered' ? 'badge-amber' : 'badge-slate'}">${RX_STATUS_LABELS[c.prescriptionStatus]}</span>
                         ${c.postPayPending ? '<span class="badge badge-amber">후수납 추가</span>' : ''}
@@ -1433,14 +1999,30 @@ export function renderMyPageView(state) {
           <h3 style="margin:0 0 12px;font-size:15px;font-weight:800;">병원 운영 · 병목 SLA · 근무 추천 기준</h3>
           <div style="display:flex;flex-direction:column;gap:12px;">
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-              <label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:var(--bg-subtle);border-radius:8px;">
+              <label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:var(--bg-subtle);border-radius:8px;cursor:pointer;">
                 <div><strong>접수·상담 앞단 탭</strong><div style="font-size:11.5px;color:var(--ink-muted);">접수→상담 대기까지 추적</div></div>
                 <input type="checkbox" data-action="toggle-reception-flow" ${s.includeReceptionFlow ? 'checked' : ''} style="width:17px;height:17px;" />
               </label>
-              <label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:var(--bg-subtle);border-radius:8px;">
+              <label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:var(--bg-subtle);border-radius:8px;cursor:pointer;">
                 <div><strong>토·공휴일 점심 모드</strong><div style="font-size:11.5px;color:var(--ink-muted);">켜면 점심 자동 종료 ${s.lunchHolidayMin}분 적용</div></div>
                 <input type="checkbox" data-action="toggle-holiday-mode" ${s.isHolidayToday ? 'checked' : ''} style="width:17px;height:17px;" />
               </label>
+              <label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:var(--bg-subtle);border-radius:8px;cursor:pointer;">
+                <div><strong>세안+마취 동시 시작 버튼</strong><div style="font-size:11.5px;color:var(--ink-muted);">명시적 합산 버튼 노출 (암묵적 자동 체크 없음)</div></div>
+                <input type="checkbox" data-setting-bool="showCombinedCleanseAnestBtn" ${s.showCombinedCleanseAnestBtn !== false ? 'checked' : ''} style="width:17px;height:17px;" />
+              </label>
+              <label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:var(--bg-subtle);border-radius:8px;cursor:pointer;">
+                <div><strong>진정·마무리 → 후관리 시작 자동 연동</strong><div style="font-size:11.5px;color:var(--ink-muted);">첫 체크 시 시작시각 자동 기록 (해제 시 원복)</div></div>
+                <input type="checkbox" data-setting-bool="autoLinkAftercareStart" ${s.autoLinkAftercareStart !== false ? 'checked' : ''} style="width:17px;height:17px;" />
+              </label>
+              ${
+                caps.isAdmin
+                  ? `<label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:#EEF2FF;border:1px solid #C7D2FE;border-radius:8px;cursor:pointer;grid-column:1 / -1;">
+                       <div><strong>수면마취 운영 기능 (ON / OFF)</strong><div style="font-size:11.5px;color:var(--ink-secondary);">켜면 수면 시술 등록·금식/보호자/회복실/의료진 퇴실 승인 UI가 표시됩니다. 꺼도 이미 진행 중인 수면 고객의 안전 체크는 유지됩니다.</div></div>
+                       <input type="checkbox" data-setting-bool="enableSedation" ${s.enableSedation ? 'checked' : ''} style="width:18px;height:18px;" />
+                     </label>`
+                  : ''
+              }
             </div>
 
             <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:10px;">
@@ -1485,7 +2067,7 @@ export function renderMyPageView(state) {
         <section class="panel" style="padding:16px 18px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
             <div style="font-size:12.5px;color:var(--ink-secondary);">
-              현재 시점: <strong>${esc(state.currentUserName)} (${state.isAdmin ? '대표원장 · 관리자' : esc(state.currentRole)})</strong> · 앱 버전 <strong class="num">${APP_VERSION}</strong> · 저장소 <code>clinic-ops:state:v2_3</code>
+              현재 시점: <strong>${esc(state.currentUserName)} (${state.isAdmin ? '대표원장 · 관리자' : esc(state.currentRole)})</strong> · 앱 버전 <strong class="num">${APP_VERSION}</strong> · 저장소 <code>${esc(STORAGE_KEY)}</code>
             </div>
             <button class="btn btn-danger-outline" data-action="reset-demo-data">데모 데이터 초기화</button>
           </div>
@@ -1551,6 +2133,83 @@ function renderAdminMasterSection(state) {
         `
           )
           .join('')}
+      </div>
+    </section>
+
+    <section class="panel" style="padding:15px 17px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <div>
+          <h3 style="margin:0;font-size:14.5px;font-weight:800;">2-2. 실물 기기 · 기본 거치 위치 · 이동식 반납 정책 (${(state.devices || []).length}대)</h3>
+          <div style="font-size:11.5px;color:var(--ink-muted);">
+            고정/이동식 구분, 유휴 시 기본 거치 방·구역(예: 직원 준비실, 레3, 직접 입력), 이동식 반납 후 정책(기본 위치 복귀 vs 마지막 사용 방 유지)을 병원 운영에 맞게 설정합니다.
+          </div>
+        </div>
+        <button class="btn btn-sm btn-primary" data-action="open-add-device-modal">+ 새 기기 추가</button>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>기기명 (약칭)</th>
+              <th>구분</th>
+              <th>기본 거치 위치 (방 / 구역 직접 입력)</th>
+              <th>이동식 반납 시 동작</th>
+              <th>연결 시술</th>
+              <th>관리</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${(state.devices || [])
+              .map((dev) => {
+                const homeVal = dev.homeLocation || dev.roomId || '';
+                const presetOpts = ['직원 준비실', '레이저실 복도', ...state.rooms.map((r) => r.id)];
+                const isPreset = presetOpts.includes(homeVal);
+                const linkedNames = (dev.catalogIds || [])
+                  .map((cid) => state.catalog.find((c) => c.id === cid)?.name || cid)
+                  .join(', ');
+                return `
+                  <tr>
+                    <td>
+                      <strong>${esc(dev.name)}</strong>
+                      <div style="font-size:11px;color:var(--ink-muted);">약칭: ${esc(dev.shortName || dev.name)}</div>
+                    </td>
+                    <td>
+                      <select class="select-compact" data-action="admin-device-mobility" data-device-id="${esc(dev.id)}">
+                        <option value="fixed" ${dev.mobility !== 'mobile' ? 'selected' : ''}>고정 기기</option>
+                        <option value="mobile" ${dev.mobility === 'mobile' ? 'selected' : ''}>🔄 이동식 기기</option>
+                      </select>
+                    </td>
+                    <td>
+                      <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                        <select class="select-compact" data-action="admin-device-home-select" data-device-id="${esc(dev.id)}">
+                          <option value="직원 준비실" ${homeVal === '직원 준비실' ? 'selected' : ''}>직원 준비실 (보관)</option>
+                          <option value="레이저실 복도" ${homeVal === '레이저실 복도' ? 'selected' : ''}>레이저실 복도</option>
+                          ${state.rooms.map((r) => `<option value="${esc(r.id)}" ${homeVal === r.id ? 'selected' : ''}>${esc(r.id)} (${esc(r.name)})</option>`).join('')}
+                          ${!isPreset && homeVal ? `<option value="${esc(homeVal)}" selected>직접입력: ${esc(homeVal)}</option>` : ''}
+                        </select>
+                        <input class="input" style="width:110px;padding:3px 6px;font-size:11.5px;" placeholder="직접 입력" value="${esc(homeVal)}" data-action="admin-device-home-input" data-device-id="${esc(dev.id)}" title="병원 자체 보관 구역명 직접 입력 가능" />
+                      </div>
+                    </td>
+                    <td>
+                      ${
+                        dev.mobility === 'mobile'
+                          ? `<select class="select-compact" data-action="admin-device-return-policy" data-device-id="${esc(dev.id)}">
+                               <option value="return_home" ${(dev.returnPolicy || 'return_home') === 'return_home' ? 'selected' : ''}>반납 시 기본 위치 복귀</option>
+                               <option value="stay_last" ${dev.returnPolicy === 'stay_last' ? 'selected' : ''}>마지막 사용 방에 유지</option>
+                             </select>`
+                          : `<span style="font-size:11.5px;color:var(--ink-muted);">고정 배치</span>`
+                      }
+                    </td>
+                    <td style="font-size:11.5px;color:var(--ink-secondary);">${esc(linkedNames || '-')}</td>
+                    <td>
+                      <button class="btn btn-xs btn-danger-outline" data-action="admin-del-device" data-device-id="${esc(dev.id)}">삭제</button>
+                    </td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
       </div>
     </section>
 

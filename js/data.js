@@ -23,7 +23,7 @@ export const HOLD_REASONS = [
 ];
 
 export const DEFAULT_SETTINGS = {
-  includeReceptionFlow: false,    // 접수·상담 앞단 탭 ON/OFF 토글
+  includeReceptionFlow: true,     // 접수·상담 앞단 탭 ON/OFF 토글 (상담실·로비 대기 실시간 추적)
   isHolidayToday: false,          // 토·공휴일 모드 (점심 30분 자동 계산)
   lunchWeekdayMin: 60,            // 평일 기본 점심시간(분)
   lunchHolidayMin: 30,            // 토·공휴일 기본 점심시간(분)
@@ -37,6 +37,9 @@ export const DEFAULT_SETTINGS = {
   outtimeAftercareBufferMin: 10,  // 시술 후 마무리·귀가 버퍼(분)
   outtimePointsToMin: 3,          // 예상시간 미입력 시 포인트당 환산 시간(분/P)
   showAdminAnesthesiaStats: true, // 대표원장 전용 마취초과 통계 표시 ON/OFF (수집은 상시 유지)
+  enableSedation: false,          // 수면마취 기능 ON/OFF (기본 OFF · OFF 시 신규 등록 및 수면 UI 숨김, 진행중 수면 환자만 안전 유지)
+  autoLinkAftercareStart: true,   // 진정·마무리 첫 클릭 시 후관리 시작 시각 자동 기록
+  showCombinedCleanseAnestBtn: true, // 세안 확인 + 마취 시작 통합 버튼 표시
   chartMemoRetentionDays: 30,     // 차팅 메모 보관 기간 (7 | 30 | 90 | 0=수동)
   congestionQueueMinCount: 2,     // 구간 적체 병목 판정 최소 동시 대기 인원(명)
   loadWindowMin: 10,              // 예측 포화도 시간창(분) — 10/30/60 (공식 추후 확정 예정)
@@ -59,26 +62,49 @@ export const DEFAULT_SETTINGS = {
   },
 };
 
-// 일반화된 피부과 2F 평면도 예시 좌표 + 방별 주요 고정 기기 (이동식 기기는 미등록, 대표원장이 이동 시 갱신)
+// 1:1 건축 평면도 상담실 1~5 좌표 (좌측 하단)
+export const CONSULT_ROOMS = [
+  { id: '상담1', name: '상담실 1', svg: { x: 16, y: 314, w: 68, h: 96 } },
+  { id: '상담2', name: '상담실 2', svg: { x: 16, y: 414, w: 84, h: 106 } },
+  { id: '상담3', name: '상담실 3', svg: { x: 104, y: 414, w: 72, h: 106 } },
+  { id: '상담4', name: '상담실 4', svg: { x: 88, y: 314, w: 94, h: 96 } },
+  { id: '상담5', name: '상담실 5', svg: { x: 186, y: 314, w: 96, h: 96 } },
+];
+
+// 1:1 건축 평면도 좌표(1120×536, 기준 비율 2.09:1) + 방별 고정 기기 (이동식 기기는 시술 콜·시작 시 자동 위치 추적)
 export const INITIAL_ROOMS = [
-  // 레이저 존 (좌측 2x3)
-  { id: '레1', name: '레이저실 1', zone: '레이저실', defaultZone: '레이저실', devices: ['피코토닝', '더마브이'], svg: { x: 240, y: 58, w: 104, h: 86 } },
-  { id: '레2', name: '레이저실 2', zone: '레이저실', defaultZone: '레이저실', devices: ['올리지오X'], svg: { x: 352, y: 58, w: 104, h: 86 } },
-  { id: '레3', name: '레이저실 3', zone: '레이저실', defaultZone: '레이저실', devices: ['울쎄라피', '클라리티'], svg: { x: 240, y: 152, w: 104, h: 86 } },
-  { id: '레4', name: '레이저실 4', zone: '레이저실', defaultZone: '레이저실', devices: ['슈링크유니버스', '온다'], svg: { x: 352, y: 152, w: 104, h: 86 } },
-  { id: '레5', name: '레이저실 5', zone: '레이저실', defaultZone: '레이저실', devices: ['젠맥/아포지 제모'], svg: { x: 240, y: 246, w: 104, h: 86 } },
-  { id: '레6', name: '레이저실 6', zone: '레이저실', defaultZone: '레이저실', devices: [], svg: { x: 352, y: 246, w: 104, h: 86 } },
-  // 시술 존 (중앙 1x3)
-  { id: '시1', name: '시술실 1', zone: '시술실', defaultZone: '시술실', devices: ['필러·부스터 세트'], svg: { x: 512, y: 58, w: 154, h: 74 } },
-  { id: '시2', name: '시술실 2', zone: '시술실', defaultZone: '시술실', devices: ['보톡스·스킨부스터'], svg: { x: 512, y: 140, w: 154, h: 74 } },
-  { id: '시3', name: '시술실 3', zone: '시술실', defaultZone: '시술실', devices: ['수면 모니터링'], svg: { x: 512, y: 222, w: 154, h: 74 } },
-  // 관리 존 (우측 2x3)
-  { id: '관1', name: '관리베드 1', zone: '관리실', defaultZone: '관리실', devices: ['LDM'], svg: { x: 724, y: 58, w: 112, h: 86 } },
-  { id: '관2', name: '관리베드 2', zone: '관리실', defaultZone: '관리실', devices: ['크라이오'], svg: { x: 844, y: 58, w: 112, h: 86 } },
-  { id: '관3', name: '관리베드 3', zone: '관리실', defaultZone: '관리실', devices: ['아쿠아필'], svg: { x: 724, y: 152, w: 112, h: 86 } },
-  { id: '관4', name: '관리베드 4', zone: '관리실', defaultZone: '관리실', devices: ['소노/이온토'], svg: { x: 844, y: 152, w: 112, h: 86 } },
-  { id: '관5', name: '관리베드 5', zone: '관리실', defaultZone: '관리실', devices: [], svg: { x: 724, y: 246, w: 112, h: 86 } },
-  { id: '관6', name: '관리베드 6', zone: '관리실', defaultZone: '관리실', devices: [], svg: { x: 844, y: 246, w: 112, h: 86 } },
+  // 레이저 존: 상단 복도 위 레3 + 중앙 코어 우측 레1~레2 (파란 구역 프레임 내부 정렬)
+  { id: '레1', name: '레이저실 1', zone: '레이저실', defaultZone: '레이저실', devices: ['피코토닝', '더마브이'], svg: { x: 560, y: 168, w: 124, h: 113 } },
+  { id: '레2', name: '레이저실 2', zone: '레이저실', defaultZone: '레이저실', devices: ['올리지오X', '울쎄라피'], svg: { x: 560, y: 285, w: 124, h: 115 } },
+  { id: '레3', name: '레이저실 3', zone: '레이저실', defaultZone: '레이저실', devices: ['젠맥/아포지 제모'], svg: { x: 566, y: 18, w: 118, h: 88 } },
+  // 시술 존: 중앙 코어 좌측 수직 3실 (인디고 구역 프레임 내부 정렬)
+  { id: '시1', name: '시술실 1', zone: '시술실', defaultZone: '시술실', devices: ['필러·부스터 세트'], svg: { x: 386, y: 168, w: 128, h: 74 } },
+  { id: '시2', name: '시술실 2', zone: '시술실', defaultZone: '시술실', devices: ['보톡스·스킨부스터'], svg: { x: 386, y: 246, w: 128, h: 74 } },
+  { id: '시3', name: '시술실 3', zone: '시술실', defaultZone: '시술실', devices: ['수면 모니터링'], svg: { x: 386, y: 324, w: 128, h: 76 } },
+  // 피부 관리실 #1 (우측 상단 6베드: 상단 관1~관3 / 복도 / 하단 관4~관6)
+  { id: '관1', name: '관리실 1-1', zone: '관리실', defaultZone: '관리실', devices: ['LDM'], svg: { x: 720, y: 20, w: 124, h: 90 } },
+  { id: '관2', name: '관리실 1-2', zone: '관리실', defaultZone: '관리실', devices: ['크라이오'], svg: { x: 848, y: 20, w: 124, h: 90 } },
+  { id: '관3', name: '관리실 1-3', zone: '관리실', defaultZone: '관리실', devices: ['아쿠아필'], svg: { x: 976, y: 20, w: 124, h: 90 } },
+  { id: '관4', name: '관리실 1-4', zone: '관리실', defaultZone: '관리실', devices: ['소노/이온토'], svg: { x: 720, y: 150, w: 124, h: 90 } },
+  { id: '관5', name: '관리실 1-5', zone: '관리실', defaultZone: '관리실', devices: ['LDM'], svg: { x: 848, y: 150, w: 124, h: 90 } },
+  { id: '관6', name: '관리실 1-6', zone: '관리실', defaultZone: '관리실', devices: [], svg: { x: 976, y: 150, w: 124, h: 90 } },
+  // 피부 관리실 #2 (우측 하단 6베드: 상단 관7~관9 / 복도 / 하단 관10~관12)
+  { id: '관7', name: '관리실 2-1', zone: '관리실', defaultZone: '관리실', devices: ['크라이오'], svg: { x: 720, y: 260, w: 124, h: 86 } },
+  { id: '관8', name: '관리실 2-2', zone: '관리실', defaultZone: '관리실', devices: ['아쿠아필'], svg: { x: 848, y: 260, w: 124, h: 86 } },
+  { id: '관9', name: '관리실 2-3', zone: '관리실', defaultZone: '관리실', devices: [], svg: { x: 976, y: 260, w: 124, h: 86 } },
+  { id: '관10', name: '관리실 2-4', zone: '관리실', defaultZone: '관리실', devices: ['소노/이온토'], svg: { x: 720, y: 382, w: 124, h: 86 } },
+  { id: '관11', name: '관리실 2-5', zone: '관리실', defaultZone: '관리실', devices: [], svg: { x: 848, y: 382, w: 124, h: 86 } },
+  { id: '관12', name: '관리실 2-6', zone: '관리실', defaultZone: '관리실', devices: [], svg: { x: 976, y: 382, w: 124, h: 86 } },
+];
+
+// 실물 기기(장비) 마스터 — 고정 기기 + 이동식 기기(기본 거치 위치 homeLocation + 반납 정책 returnPolicy: 'return_home' | 'stay_last')
+export const INITIAL_DEVICES = [
+  { id: 'dev-pico-1', name: '피코슈어 프로 1호기', shortName: '피코슈어', mobility: 'fixed', roomId: '레1', homeLocation: '레1', returnPolicy: 'return_home', moveRange: '', catalogIds: ['laser-toning'], status: 'ok' },
+  { id: 'dev-oligio-1', name: '올리지오X 1호기', shortName: '올리지오X', mobility: 'fixed', roomId: '레2', homeLocation: '레2', returnPolicy: 'return_home', moveRange: '', catalogIds: ['lifting-oligio'], status: 'ok' },
+  { id: 'dev-ulthera-1', name: '울쎄라피 프라임 1호기', shortName: '울쎄라피', mobility: 'fixed', roomId: '레2', homeLocation: '레2', returnPolicy: 'return_home', moveRange: '', catalogIds: ['lifting-ulthera'], status: 'ok' },
+  { id: 'dev-hair-1', name: '젠맥/아포지 제모 1호기', shortName: '제모', mobility: 'fixed', roomId: '레3', homeLocation: '레3', returnPolicy: 'return_home', moveRange: '', catalogIds: ['hair-removal'], status: 'ok' },
+  { id: 'dev-onda-1', name: '온다 리프팅 1호기', shortName: '온다', mobility: 'mobile', roomId: '레2', homeLocation: '직원 준비실', returnPolicy: 'return_home', moveRange: '레1 ↔ 레3', catalogIds: ['lifting-onda'], status: 'ok' },
+  { id: 'dev-shrink-1', name: '슈링크유니버스 1호기', shortName: '슈링크', mobility: 'mobile', roomId: '레3', homeLocation: '레3', returnPolicy: 'return_home', moveRange: '레1 ↔ 시3', catalogIds: ['lifting-shrink'], status: 'ok' },
 ];
 
 // flowOrder: 10(무마취 레이저) → 20(마취필요 리프팅/부스터/필러) → 30(보톡스/제모) → 40(피부관리·진정)
@@ -343,11 +369,12 @@ export const BASE_SIM_MINUTES = 13 * 60 + 30; // 13:30
 
 export function createInitialCards() {
   return [
-    // 0) 접수·상담
+    // 0) 접수·상담 — 상담4 진행중(20분 경과 · 상담 병목 시연), 상담1 진행중(8분), 로비 상담대기 1명
     {
       id: 'c-1001', chartNo: '1001', name: '고객 1001', tags: ['★'],
       stage: 'reception',
-      requestNote: '상담 진행 중 (예시)',
+      consultRoom: '상담4', counselorName: '실장 1',
+      requestNote: '울쎄라·보톡스 패키지 상세 상담 중 (예시)',
       outTime: '15:30', designatedDoctorId: '', lastDoctorId: '',
       location: '', nurseMemo: '', postPayPending: false, consultPending: false,
       prepChecks: { cleansed: false, medReady: false, consentSigned: false },
@@ -358,7 +385,41 @@ export function createInitialCards() {
         { uid: 'p-1001-2', catalogId: 'botox-jaw', optionId: 'bj-50', name: '턱보톡스 (국산/코어/제오민)', optionLabel: '50u', part: '간호', targetZone: '시술실', flowOrder: 31, expectedMin: 5, points: 3, needsDoctor: true, sleep: false, memo: '', status: 'unprepared', doctorId: '', calledMin: null, startMin: null, endMin: null, holdReason: '', holdUrgent: false },
       ],
       registrar: '코디 1',
-      timestamps: { reservedMin: 780, arrivedMin: 785, consultStartMin: 800, registeredMin: 810 },
+      timestamps: { reservedMin: 780, arrivedMin: 783, consultStartMin: 790, registeredMin: null },
+      completedMemo: '',
+      aftercareChecks: { soothing: false, prescription: false, smsSent: false },
+    },
+    {
+      id: 'c-1017', chartNo: '1017', name: '고객 1017', tags: [],
+      stage: 'reception',
+      consultRoom: '상담1', counselorName: '실장 2',
+      requestNote: '재상담 · 보톡스 부위 확인 (예시)',
+      outTime: '', designatedDoctorId: '', lastDoctorId: '',
+      location: '', nurseMemo: '', postPayPending: false, consultPending: false,
+      prepChecks: { cleansed: false, medReady: false, consentSigned: false },
+      anesthesia: { active: false, durationMin: 0, startMin: null, endPointMin: null, expiredAlerted: false, area: '', injection: false },
+      prescriptionStatus: 'none', prescriptionDoctorId: '', chartMemo: '',
+      procedures: [
+        { uid: 'p-1017-1', catalogId: 'botox-wrinkle', optionId: 'bw-2', name: '주름보톡스 (국산/코어/제오민)', optionLabel: '2부위', part: '간호', targetZone: '시술실', flowOrder: 30, expectedMin: 5, points: 5, needsDoctor: true, sleep: false, memo: '', status: 'unprepared', doctorId: '', calledMin: null, startMin: null, endMin: null, holdReason: '', holdUrgent: false },
+      ],
+      registrar: '코디 1',
+      timestamps: { reservedMin: 790, arrivedMin: 796, consultStartMin: 802, registeredMin: null },
+      completedMemo: '',
+      aftercareChecks: { soothing: false, prescription: false, smsSent: false },
+    },
+    {
+      id: 'c-1016', chartNo: '1016', name: '고객 1016', tags: [],
+      stage: 'reception',
+      consultRoom: '', counselorName: '',
+      requestNote: '초진 접수 완료 · 로비 상담 대기 중 (예시)',
+      outTime: '', designatedDoctorId: '', lastDoctorId: '',
+      location: '', nurseMemo: '', postPayPending: false, consultPending: false,
+      prepChecks: { cleansed: false, medReady: false, consentSigned: false },
+      anesthesia: { active: false, durationMin: 0, startMin: null, endPointMin: null, expiredAlerted: false, area: '', injection: false },
+      prescriptionStatus: 'none', prescriptionDoctorId: '', chartMemo: '',
+      procedures: [],
+      registrar: '코디 1',
+      timestamps: { reservedMin: 800, arrivedMin: 801, consultStartMin: null, registeredMin: null },
       completedMemo: '',
       aftercareChecks: { soothing: false, prescription: false, smsSent: false },
     },
@@ -449,7 +510,7 @@ export function createInitialCards() {
       stage: 'active',
       requestNote: '원장 A 지정 · 통화 후 진행 희망 (예시)',
       outTime: '14:15', designatedDoctorId: 'doc-1', lastDoctorId: '',
-      location: '레4', nurseMemo: '초음파 겔 도포 완료', postPayPending: false, consultPending: false,
+      location: '레3', nurseMemo: '초음파 겔 도포 완료', postPayPending: false, consultPending: false,
       prepChecks: { cleansed: true, medReady: true, consentSigned: true },
       anesthesia: { active: false, durationMin: 15, startMin: 780, endPointMin: 803, expiredAlerted: true, area: '턱선·볼', injection: false },
       prescriptionStatus: 'none', prescriptionDoctorId: '', chartMemo: '',
@@ -492,9 +553,10 @@ export function createInitialCards() {
       prepChecks: { cleansed: true, medReady: true, consentSigned: true },
       anesthesia: { active: false, durationMin: 20, startMin: 770, endPointMin: 794, expiredAlerted: false, area: '풀페이스', injection: true },
       prescriptionStatus: 'none', prescriptionDoctorId: '',
-      chartMemo: '올리지오X 300샷 에너지 3.0~3.5 진행, 열감 확인',
+      chartMemo: '온다 4만줄 후 올리지오X 300샷 연속 진행 중',
       procedures: [
-        { uid: 'p-1007-1', catalogId: 'lifting-oligio', optionId: 'ol-300', name: '올리지오X', optionLabel: '300샷', part: '관리', targetZone: '레이저실', flowOrder: 22, expectedMin: 20, points: 3, needsDoctor: true, sleep: false, memo: '예시 메모', status: 'in_progress', doctorId: 'doc-1', calledMin: 794, startMin: 802, endMin: null, holdReason: '', holdUrgent: false },
+        { uid: 'p-1007-0', catalogId: 'lifting-onda', optionId: 'od-4', name: '온다 리프팅', optionLabel: '4만줄', part: '관리', targetZone: '레이저실', flowOrder: 12, expectedMin: 15, points: 3, needsDoctor: true, sleep: false, memo: '1차 온다 후 올리지오 연속', status: 'in_progress', doctorId: 'doc-1', bundleStartId: 'bs-seed-1007', calledMin: 794, startMin: 802, endMin: null, holdReason: '', holdUrgent: false },
+        { uid: 'p-1007-1', catalogId: 'lifting-oligio', optionId: 'ol-300', name: '올리지오X', optionLabel: '300샷', part: '관리', targetZone: '레이저실', flowOrder: 22, expectedMin: 20, points: 3, needsDoctor: true, sleep: false, memo: '예시 메모', status: 'in_progress', doctorId: 'doc-1', bundleStartId: 'bs-seed-1007', calledMin: 794, startMin: 802, endMin: null, holdReason: '', holdUrgent: false },
         { uid: 'p-1007-2', catalogId: 'skincare', optionId: 'sc-model', name: '피부관리', optionLabel: '모델링팩', part: '관리', targetZone: '관리실', flowOrder: 40, expectedMin: 15, points: 1, needsDoctor: false, sleep: false, memo: '리프팅 후 진정', status: 'prep', doctorId: '', calledMin: null, startMin: null, endMin: null, holdReason: '', holdUrgent: false },
       ],
       registrar: '실장 2',
@@ -599,7 +661,7 @@ export function createInitialCards() {
       stage: 'completed',
       requestNote: '',
       outTime: '', designatedDoctorId: 'doc-3', lastDoctorId: 'doc-3',
-      location: '레5', nurseMemo: '', postPayPending: false, consultPending: false,
+      location: '레3', nurseMemo: '', postPayPending: false, consultPending: false,
       prepChecks: { cleansed: true, medReady: true, consentSigned: true },
       anesthesia: { active: false, durationMin: 0, startMin: null, endPointMin: null, expiredAlerted: false, area: '', injection: false },
       prescriptionStatus: 'dispensed', prescriptionDoctorId: 'doc-3', chartMemo: '',
@@ -681,10 +743,10 @@ export function createInitialManualsByRole() {
         { id: 'm-pico', category: '레이저', name: '피코토닝', mobility: 'fixed', roomId: '레1', moveRange: '', params: '1064nm · 8mm · 0.6~0.9 J/cm² · 10Hz (예시)', summary: '기미·색소 기본 토닝. 홍반 확인하며 2~3패스 균일 조사.', caution: '기미 악화 이력 시 저에너지(0.5~0.6) 시작, 눈썹·헤어라인 보호.' },
         { id: 'm-derma', category: '레이저', name: '더마브이 / 클라리티', mobility: 'fixed', roomId: '레1', moveRange: '', params: '532/1064nm · 혈관/홍조 모드 · 쿨링 ON (예시)', summary: '홍조·잡티·혈관 병변 타겟.', caution: '태닝 피부·기미 동반 시 과조사 주의, 쿨링 노즐 간격 확인.' },
         { id: 'm-oligio', category: '리프팅', name: '올리지오X', mobility: 'fixed', roomId: '레2', moveRange: '', params: '레벨 3.0~4.0 · 300~600샷 · G/X 모드 병행 (예시)', summary: '고주파 탄력·타이트닝. 볼패임 부위는 레벨 낮춰 통과.', caution: '접지 패드 밀착 필수, 팁 쿨링 이상·뜨거움 호소 시 즉시 중단.' },
-        { id: 'm-ulthera', category: '리프팅', name: '울쎄라피 프라임', mobility: 'fixed', roomId: '레3', moveRange: '', params: '4.5mm SMAS + 3.0mm 진피 · 300~600샷 (예시)', summary: '초음파 영상 확인 후 SMAS층 정확 타겟팅.', caution: '안면신경 주행 부위(측두/하악연) 회피, 겔 충분히 도포.' },
-        { id: 'm-shrink', category: '리프팅', name: '슈링크유니버스', mobility: 'fixed', roomId: '레4', moveRange: '', params: 'MP/Normal · 4.5/3.0/2.0mm · 0.6~0.9J (예시)', summary: '가성비 초음파 리프팅. 부위별 카트리지 전환.', caution: '볼 꺼짐 부위 깊은 팁 과다 조사 금지.' },
-        { id: 'm-onda', category: '리프팅', name: '온다 리프팅', mobility: 'mobile', roomId: '', moveRange: '레4 ↔ 레6 이동', params: '3mm/7mm 핸드피스 · 4만~5만줄 · 쿨링 유지 (예시)', summary: '극초단파(마이크로웨이브) 무마취 리프팅. 오일 도포 후 빠른 러빙.', caution: '호호바 오일 알레르기 확인, 한 지점 정체 시 열감 화상 주의.' },
-        { id: 'm-hair', category: '제모', name: '젠맥 / 아포지 제모', mobility: 'fixed', roomId: '레5', moveRange: '', params: '755nm · 18~20mm · 피부톤별 플루언스 조절 (예시)', summary: '부위별 레이저 제모. 쿨링 에어 동시 적용.', caution: '면도 미실시 시 화상 위험(간호팀 면도 확인 필수), 점·문신 회피.' },
+        { id: 'm-ulthera', category: '리프팅', name: '울쎄라피 프라임', mobility: 'fixed', roomId: '레2', moveRange: '', params: '4.5mm SMAS + 3.0mm 진피 · 300~600샷 (예시)', summary: '초음파 영상 확인 후 SMAS층 정확 타겟팅.', caution: '안면신경 주행 부위(측두/하악연) 회피, 겔 충분히 도포.' },
+        { id: 'm-shrink', category: '리프팅', name: '슈링크유니버스', mobility: 'mobile', roomId: '', moveRange: '레1 ↔ 시3 이동', params: 'MP/Normal · 4.5/3.0/2.0mm · 0.6~0.9J (예시)', summary: '가성비 초음파 리프팅. 부위별 카트리지 전환.', caution: '볼 꺼짐 부위 깊은 팁 과다 조사 금지.' },
+        { id: 'm-onda', category: '리프팅', name: '온다 리프팅', mobility: 'mobile', roomId: '', moveRange: '레1 ↔ 레3 이동', params: '3mm/7mm 핸드피스 · 4만~5만줄 · 쿨링 유지 (예시)', summary: '극초단파(마이크로웨이브) 무마취 리프팅. 오일 도포 후 빠른 러빙.', caution: '호호바 오일 알레르기 확인, 한 지점 정체 시 열감 화상 주의.' },
+        { id: 'm-hair', category: '제모', name: '젠맥 / 아포지 제모', mobility: 'fixed', roomId: '레3', moveRange: '', params: '755nm · 18~20mm · 피부톤별 플루언스 조절 (예시)', summary: '부위별 레이저 제모. 쿨링 에어 동시 적용.', caution: '면도 미실시 시 화상 위험(간호팀 면도 확인 필수), 점·문신 회피.' },
         { id: 'm-rejuran', category: '주사·부스터', name: '리쥬란힐러', mobility: 'injectable', roomId: '', moveRange: '시1 ↔ 시2 공통', params: '2~4cc · 진피층 미세 엠보싱 균일 주입 (예시)', summary: 'PN 스킨부스터. 눈가·볼 위주 얕은 진피 주입.', caution: '마취 크림 25분+ 및 제거 후 경과시간 확인, 통증 민감 시 주사 마취 병행.' },
         { id: 'm-re2o', category: '주사·부스터', name: '리투오 / 셀르디엠', mobility: 'injectable', roomId: '', moveRange: '시1 ↔ 시2 공통', params: '1~2실린지 · 희석 프로토콜 준수 (예시)', summary: 'ECM 스킨부스터. 결절 방지를 위한 균일 분산 주입.', caution: '알레르기 병력 문진, 시술 후 2~3일 울퉁불퉁함 사전 안내.' },
         { id: 'm-filler', category: '주사·필러', name: '벨로테로 필러', mobility: 'injectable', roomId: '', moveRange: '시1 ↔ 시2 공통', params: '소프트/밸런스/인텐스 부위별 층 선택 · 캐뉼라 우선 (예시)', summary: '볼륨·주름 교정 필러.', caution: '혈관 주행 부위 아스피레이션·저압 천천히 주입, 블랜칭 즉시 대응.' },
@@ -746,7 +808,7 @@ export function createInitialPersonalData() {
       { id: 'lt-1', date: '2026-12-29', staffName: '코디 1', staffRole: '코디팀', scheduledTime: '10:00', actualTime: '10:12', minutes: 12, reason: '출근길 교통 정체 (사전 연락)', recordedBy: '코디 1' },
     ],
     auditLogs: [
-      { id: 'au-1', at: '2026-12-29 13:10', by: '시스템', entity: '초기화', summary: 'v2.5.0 감사 로그(추가 전용) 활성화' },
+      { id: 'au-1', at: '2026-12-29 13:10', by: '시스템', entity: '초기화', summary: 'v2.6.0 감사 로그(추가 전용) 활성화' },
     ],
   };
 }

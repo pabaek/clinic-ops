@@ -1,4 +1,4 @@
-import { PRECAUTIONS } from './data.js?v=2.5.0';
+import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.6.12';
 import {
   CUSTOM_KINDS,
   PROC_STATUS_LABELS,
@@ -13,6 +13,7 @@ import {
   getAnesthesiaStatus,
   getCardCallDelayMin,
   getCardDelayAccumulation,
+  getCardDispositions,
   getCardLocation,
   getCardPartType,
   getCardPoints,
@@ -20,15 +21,17 @@ import {
   getOuttimeRisk,
   getPrepPriorityInfo,
   getRoleCaps,
+  getSedationSafetyStatus,
   hasInProgressProc,
   hasUnfinishedProcs,
   isCardMine,
+  isCardSedationVisible,
   isDoctorBlockedForCall,
   isDoctorPlanLunchNow,
   isOfflineLocked,
   isRxUrgentBlocker,
-} from './state.js?v=2.5.0';
-import { renderArchitecturalSvg, renderRoomsView } from './ui-pages.js?v=2.5.0';
+} from './state.js?v=2.6.12';
+import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.6.12';
 
 function esc(str) {
   return String(str ?? '')
@@ -38,7 +41,10 @@ function esc(str) {
     .replaceAll('"', '&quot;');
 }
 
-export function renderOpsView(state, draft) {
+let currentRenderAnim = {};
+
+export function renderOpsView(state, draft, anim = {}) {
+  currentRenderAnim = anim || {};
   const chatW = state.ui.chatCollapsed ? 44 : Math.max(220, Math.min(460, state.ui.colChatWidth || 270));
   const baseCenterW = state.ui.workpadWide ? Math.max(540, state.ui.colCenterWidth || 540) : (state.ui.colCenterWidth || 345);
   const centerW = state.ui.regCollapsed ? 44 : Math.max(270, Math.min(780, baseCenterW));
@@ -73,11 +79,11 @@ export function renderOpsView(state, draft) {
       <div class="ops-right-area">
         ${showBriefingOverlay ? renderFocusedBriefingOverlay(state, activeCard, briefingRemain) : ''}
         <div class="ops-col-center" style="width:${centerW}px;">
-          ${showWorkpad ? renderDoctorWorkpad(state, activeCard) : renderRegPanel(state, draft, caps)}
+          ${showWorkpad ? renderDoctorWorkpad(state, activeCard, anim) : renderRegPanel(state, draft, caps)}
         </div>
         <div class="col-resizer" data-resize="center" title="좌우로 드래그해 중앙 패널 너비 조절"></div>
         <div class="ops-col-board">
-          ${renderBoardPanel(state, caps)}
+          ${renderBoardPanel(state, caps, anim)}
         </div>
       </div>
     </div>
@@ -246,7 +252,8 @@ function renderChatPanel(state) {
   `;
 }
 
-// 원장 전용 중앙 상시 패널: 진행중 차팅·완료 + 고강도 경고 미완료 약 처방 큐(차팅 직접 수정!)
+// 원장 전용 중앙 상시 패널: 제자리 아코디언(In-Place Single Expand)
+// - 카드가 다른 위치로 이동·텔레포트하지 않고, 클릭한 고객 행이 그 자리에서 바로 펼쳐지고 나머지는 1줄로 접힘
 function renderDoctorWorkpad(state, activeCard) {
   if (state.ui.regCollapsed) {
     return `
@@ -258,32 +265,41 @@ function renderDoctorWorkpad(state, activeCard) {
   }
 
   const docId = state.currentDoctorId;
-  const pendingRxCards = state.cards.filter(
-    (c) => c.stage !== 'cancelled' && c.prescriptionStatus === 'needed' && (!docId || !c.prescriptionDoctorId || c.prescriptionDoctorId === docId)
-  );
-  const urgentRxCards = pendingRxCards.filter((c) => isRxUrgentBlocker(c));
-  const calmRxCards = pendingRxCards.filter((c) => !isRxUrgentBlocker(c));
-  const memoRows = state.ui.workpadWide ? 6 : 3;
+  const openCardId = state.ui.workpadCardId || (activeCard ? activeCard.id : '');
 
-  const renderRxCardItem = (c, urgent) => `
-    <div class="${urgent ? 'rx-queue-item-urgent' : 'rx-queue-item-calm'}">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-        <strong style="font-size:13px;">#${esc(c.chartNo)} ${esc(c.name)}</strong>
-        <span class="badge ${urgent ? 'badge-rose' : 'badge-slate'}">${urgent ? '마무리 완료 · 귀가 대기' : esc(getCardLocation(c) || '진행/후관리중')}</span>
-      </div>
-      <div style="font-size:11.5px;color:var(--ink-secondary);">
-        ${esc(activeProcs(c).map((p) => `${p.name}(${p.optionLabel})`).join(', '))}
-      </div>
-      <textarea class="textarea" rows="${memoRows}" style="font-size:12px;background:#fff;"
-        placeholder="밀린 차팅·처방 메모를 여기서 바로 작성/수정하세요"
-        data-action="edit-workpad-memo" data-card-id="${esc(c.id)}">${esc(c.chartMemo || '')}</textarea>
-      <div style="display:flex;gap:5px;flex-wrap:wrap;">
-        <button class="btn btn-xs" data-action="copy-chart-memo" data-card-id="${esc(c.id)}">메모 복사</button>
-        <button class="btn btn-xs" data-action="open-vegas-placeholder" data-card-id="${esc(c.id)}">VegaS 열기</button>
-        <button class="btn btn-xs ${urgent ? 'btn-danger' : 'btn-primary'} btn-flex" data-action="mark-rx-entered" data-card-id="${esc(c.id)}">✓ 처방 입력 완료</button>
-      </div>
-    </div>
-  `;
+  // 1) 진행중 · 미완료(처방/차팅) 목록을 하나의 고정 리스트로 정렬 (긴급 귀가보류 처방 > 시술중 > 처방 대기 > 차팅 대기)
+  const validCards = state.cards.filter((c) => c.stage !== 'cancelled');
+  const activeQueue = [];
+  const activeQueueIds = new Set();
+
+  for (const c of validCards) {
+    const myInProg = docId && c.stage === 'active' && activeProcs(c).some((p) => p.status === 'in_progress' && p.doctorId === docId);
+    const needsRx = c.prescriptionStatus === 'needed' && (!docId || !c.prescriptionDoctorId || c.prescriptionDoctorId === docId);
+    const isUrgentRx = needsRx && isRxUrgentBlocker(c);
+    const needsChart = c.chartStatus === 'pending' && (!docId || !c.chartDoctorId || c.chartDoctorId === docId);
+
+    if (!myInProg && !needsRx && !needsChart) continue;
+    const kind = isUrgentRx ? 'urgent' : myInProg ? 'inprog' : needsRx ? 'rx' : 'chart';
+    const order = isUrgentRx ? 0 : myInProg ? 1 : needsRx ? 2 : 3;
+    activeQueue.push({ card: c, kind, order });
+    activeQueueIds.add(c.id);
+  }
+  activeQueue.sort((a, b) => a.order - b.order);
+
+  // 2) 오늘 내 완료 시술 (이미 차팅·처방까지 끝난 고객들 — 평소엔 1줄 접힘, 펼치면 각 행이 제자리에서 열림)
+  const todayDoneCards = docId
+    ? validCards
+        .filter((c) => !activeQueueIds.has(c.id) && activeProcs(c).some((p) => p.status === 'completed' && p.doctorId === docId))
+        .map((c) => {
+          const myDone = activeProcs(c).filter((p) => p.status === 'completed' && p.doctorId === docId);
+          const lastEnd = Math.max(0, ...myDone.map((p) => Number(p.endMin) || 0));
+          return { card: c, myDone, lastEnd };
+        })
+        .sort((a, b) => b.lastEnd - a.lastEnd)
+    : [];
+
+  const doneHasOpen = todayDoneCards.some((x) => x.card.id === openCardId);
+  const showDoneList = Boolean(state.ui.todayDoneExpanded || doneHasOpen);
 
   return `
     <section class="panel doc-workpad" id="doctor-workpad">
@@ -300,132 +316,180 @@ function renderDoctorWorkpad(state, activeCard) {
         </div>
       </div>
 
-      <div class="reg-body">
-        <!-- 1) 실제 귀가 막힘(후관리 마무리 완료) 긴급 처방 경고 -->
+      <div class="reg-body" id="rx-queue-section">
+        <!-- ① 진행중 · 미완료(처방/차팅) 제자리 아코디언 목록 -->
         ${
-          urgentRxCards.length > 0
-            ? `
-          <div class="rx-urgent-panel" id="rx-queue-section">
-            <div class="rx-urgent-head">
-              <span style="display:inline-flex;align-items:center;gap:6px;">
-                <span class="pulse-dot"></span>
-                <strong>⚠ 귀가 보류 중 · 긴급 약 처방 (${urgentRxCards.length}건)</strong>
-              </span>
-              <span class="badge badge-rose">귀가 대기중</span>
-            </div>
-            <div style="font-size:11px;color:#991B1B;margin-bottom:8px;">
-              후관리 마무리까지 끝났으나 처방 입력 전이라 고객이 귀가하지 못하고 있습니다.
-            </div>
-            ${urgentRxCards.map((c) => renderRxCardItem(c, true)).join('')}
-          </div>
-        `
-            : ''
+          activeQueue.length === 0
+            ? `<div style="border:1.5px dashed var(--border-mid);border-radius:10px;padding:16px 12px;text-align:center;color:var(--ink-muted);font-size:12px;">
+                 <div style="font-weight:700;color:var(--ink-secondary);margin-bottom:3px;">진행 · 미완료 차팅 없음</div>
+                 우측 <strong>시술대기</strong>에서 <strong>시술 시작</strong>을 누르면 여기에 열립니다.
+               </div>`
+            : `<div class="wp-section-label">
+                 <span>진행 · 미완료 (${activeQueue.length}건)</span>
+                 <span style="font-weight:500;">클릭한 행만 제자리 펼침</span>
+               </div>
+               <div class="wp-stack">
+                 ${activeQueue
+                   .map(({ card: c, kind }) => renderWorkpadAccordionItem(state, c, kind, openCardId === c.id))
+                   .join('')}
+               </div>`
         }
 
-        <!-- 2) 아직 시술/후관리 중인 차분한 처방·차팅 대기 -->
+        <!-- ② 오늘 내 완료 시술 (평소엔 1줄 접힘, 펼치면 클릭한 고객이 바로 그 행에서 열림) -->
         ${
-          calmRxCards.length > 0
-            ? `
-          <div class="rx-calm-panel" ${urgentRxCards.length === 0 ? 'id="rx-queue-section"' : ''}>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-              <strong style="font-size:12.5px;color:#92400E;">📋 차팅 · 처방 작성 대기 (${calmRxCards.length}건)</strong>
-              <span class="badge badge-amber">진행 · 후관리중</span>
-            </div>
-            ${calmRxCards.map((c) => renderRxCardItem(c, false)).join('')}
-          </div>
-        `
-            : ''
-        }
-
-        ${
-          pendingRxCards.length === 0
-            ? `<div id="rx-queue-section" style="font-size:11.5px;color:var(--ink-muted);background:var(--bg-subtle);padding:8px 10px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;">
-                 <span>미완료 약 처방 대기</span><strong>0건 (정상)</strong>
+          todayDoneCards.length > 0
+            ? `<div class="workpad-accordion" style="margin-top:4px;">
+                 <button type="button" class="workpad-acc-btn" data-action="toggle-today-done">
+                   <span>오늘 내 완료 시술 <strong class="num">(${todayDoneCards.length}명)</strong></span>
+                   <span style="font-size:11px;color:var(--ink-muted);">${showDoneList ? '접기 ▴' : '목록 ▾'}</span>
+                 </button>
+                 ${
+                   showDoneList
+                     ? `<div class="workpad-acc-body">
+                          <div class="wp-stack">
+                            ${todayDoneCards
+                              .map(({ card: c, lastEnd }) => renderWorkpadAccordionItem(state, c, 'review', openCardId === c.id, lastEnd))
+                              .join('')}
+                          </div>
+                        </div>`
+                     : ''
+                 }
                </div>`
             : ''
-        }
-
-        ${
-          !activeCard
-            ? `<div style="border:1.5px dashed var(--border-mid);border-radius:10px;padding:18px 12px;text-align:center;color:var(--ink-muted);font-size:12.5px;">
-                 <div style="font-weight:700;color:var(--ink-secondary);margin-bottom:4px;">현재 진행중인 시술이 없습니다</div>
-                 우측 <strong>시술대기</strong>에서 <strong>시술 시작</strong>을 누르면<br/>대형 입실 브리핑(${state.settings.briefingDurationMin}분) → 차팅·완료 창이 자동 표시됩니다.
-               </div>`
-            : renderActiveDoctorPanel(state, activeCard)
         }
       </div>
     </section>
   `;
 }
 
-function renderActiveDoctorPanel(state, card) {
-  const inProgProcs = card.procedures.filter((p) => p.status === 'in_progress' && p.doctorId === state.currentDoctorId);
-  const remainOtherProcs = card.procedures.filter((p) => p.status !== 'completed' && !inProgProcs.some((x) => x.uid === p.uid));
+function renderWorkpadAccordionItem(state, card, kind, isOpen, lastEndMin = 0) {
+  const inProgProcs = activeProcs(card).filter((p) => p.status === 'in_progress' && p.doctorId === state.currentDoctorId);
+  const isInProgress = inProgProcs.length > 0;
+  const remainOtherProcs = activeProcs(card).filter((p) => p.status !== 'completed' && !inProgProcs.some((x) => x.uid === p.uid));
+  const doneProcs = activeProcs(card).filter((p) => p.status === 'completed');
   const loc = getCardLocation(card) || '-';
   const an = getAnesthesiaStatus(card, state.simMinutes);
   const caps = getRoleCaps(state);
   const offline = isOfflineLocked(state);
+  const needsRx = card.prescriptionStatus === 'needed';
+  const rxAlreadyDone = card.prescriptionStatus === 'entered' || card.prescriptionStatus === 'dispensed';
+  const isReviewMode = kind === 'review';
+
+  const badgeHtml =
+    kind === 'urgent'
+      ? `<span class="badge badge-rose">귀가 보류 · 처방</span>`
+      : kind === 'inprog'
+      ? `<span class="badge badge-nurse">시술중 · ${esc(loc)}</span>`
+      : kind === 'rx'
+      ? `<span class="badge badge-amber">처방 · 차팅</span>`
+      : kind === 'chart'
+      ? `<span class="badge badge-esthetic">차팅 중</span>`
+      : `<span class="badge badge-slate">완료</span>`;
+
+  const procSummary = (isInProgress ? inProgProcs : doneProcs.length ? doneProcs : activeProcs(card))
+    .map((p) => p.name)
+    .slice(0, 2)
+    .join(' + ');
 
   return `
-    <div style="display:flex;justify-content:space-between;align-items:center;background:var(--part-nurse-soft);padding:9px 10px;border-radius:8px;border:1px solid #BFDBFE;">
-      <div>
-        <span class="badge badge-nurse">시술중 · ${esc(loc)}</span>
-        <strong style="margin-left:4px;">#${esc(card.chartNo)} ${esc(card.name)}</strong>
-      </div>
-      <button class="btn btn-xs btn-blue" data-action="reopen-briefing" data-card-id="${esc(card.id)}">도면 브리핑</button>
-    </div>
-
-    ${card.requestNote ? `<div class="request-box">요청: ${esc(card.requestNote)}</div>` : ''}
-    ${renderAnesthesiaBadgeBlock(card, an, { caps })}
-
-    <div>
-      <div class="field-label">
-        <span>완료 체크할 시술</span>
-        <span style="font-weight:600;color:var(--ink-muted);">${remainOtherProcs.length ? `남은 후속 시술 ${remainOtherProcs.length}건` : '마지막 시술'}</span>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:5px;">
-        ${inProgProcs
-          .map(
-            (p) => `
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border:1px solid var(--border-light);border-radius:7px;background:var(--bg-subtle);cursor:pointer;font-size:12px;">
-            <span style="display:inline-flex;align-items:center;gap:6px;">
-              <input type="checkbox" class="workpad-done-chk" value="${esc(p.uid)}" checked />
-              <strong>${esc(p.name)}</strong> (${esc(p.optionLabel)})
-            </span>
-            <span class="num" style="color:var(--ink-muted);">${p.points}P</span>
-          </label>
-        `
-          )
-          .join('')}
-      </div>
-    </div>
-
-    <div>
-      <div class="field-label">
-        <span>시술 · 차팅 메모 (VegaS 붙여넣기용)</span>
-        <div style="display:flex;gap:4px;">
-          <button class="btn btn-xs" data-action="copy-chart-memo" data-card-id="${esc(card.id)}">복사</button>
-          <button class="btn btn-xs" data-action="open-vegas-placeholder" data-card-id="${esc(card.id)}">VegaS 열기</button>
+    <div class="wp-item kind-${kind} ${isOpen ? 'is-open' : ''}" data-workpad-card-id="${esc(card.id)}">
+      <button type="button" class="wp-item-row" data-action="toggle-workpad-card" data-card-id="${esc(card.id)}">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;">
+          ${badgeHtml}
+          <strong style="font-size:${isOpen ? '14.5px' : '13px'};white-space:nowrap;">${esc(card.name)}</strong>
+          ${!isOpen ? `<span style="font-size:11.5px;color:var(--ink-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(procSummary)}</span>` : `<span class="num" style="font-size:11.5px;color:var(--ink-muted);">#${esc(card.chartNo)}</span>`}
         </div>
-      </div>
-      <textarea id="workpad-chart-memo" class="textarea" rows="${state.ui.workpadWide ? 10 : 6}"
-        placeholder="시술 샷수·에너지·반응·특이사항 입력 (복사 후 VegaS 붙여넣기)"
-        data-action="edit-workpad-memo" data-card-id="${esc(card.id)}">${esc(card.chartMemo || '')}</textarea>
-    </div>
-
-    <label style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border:1.5px solid ${card.prescriptionStatus === 'needed' ? 'var(--signal-rose)' : 'var(--border-mid)'};background:${card.prescriptionStatus === 'needed' ? '#FFF5F5' : '#fff'};border-radius:8px;cursor:pointer;">
-      <div>
-        <strong style="font-size:12.5px;color:${card.prescriptionStatus === 'needed' ? 'var(--signal-rose)' : 'var(--ink-primary)'};">약 처방 필요 (데스크 귀가 보류 락)</strong>
-        <div style="font-size:11px;color:var(--ink-muted);">체크해 두면 급한 시술 후에도 상단 처방·차팅 큐에 유지됩니다</div>
-      </div>
-      <input type="checkbox" data-action="toggle-workpad-rx" data-card-id="${esc(card.id)}" ${card.prescriptionStatus === 'needed' ? 'checked' : ''} style="width:18px;height:18px;" />
-    </label>
-
-    <div style="display:flex;gap:6px;">
-      <button class="btn btn-sm" data-action="open-hold-modal" data-card-id="${esc(card.id)}" data-uid="${esc(inProgProcs[0]?.uid || '')}" ${offline ? 'disabled' : ''}>보류</button>
-      <button class="btn btn-primary btn-flex" data-action="complete-workpad-procs" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''} title="${offline ? '오프라인 상태에서는 완료 처리가 잠깁니다' : ''}">
-        ${remainOtherProcs.length ? '체크 시술 완료 (남은 시술 전환)' : '시술 완료 → 후관리로 이동'}
+        <span class="num" style="font-size:11px;color:var(--ink-muted);flex-shrink:0;">
+          ${isReviewMode && lastEndMin && !isOpen ? `${fmtMin(lastEndMin)} ` : ''}${isOpen ? '▴' : '▾'}
+        </span>
       </button>
+
+      ${
+        isOpen
+          ? `<div class="wp-item-body">
+               ${!isInProgress && !isReviewMode ? `<div style="font-size:11px;color:var(--accent-teal-dark);background:var(--accent-teal-soft);padding:4px 8px;border-radius:6px;">환자는 후관리로 인계되었습니다. 완료를 누르면 오늘 완료 목록으로 접힙니다.</div>` : ''}
+               ${card.requestNote ? `<div class="request-line-v2"><strong>요청</strong> ${esc(card.requestNote)}</div>` : ''}
+               ${isInProgress ? renderAnesthesiaBadgeBlock(card, an, { caps }) : ''}
+
+               ${
+                 isInProgress
+                   ? `<div>
+                        <div class="field-label">
+                          <span>완료 체크할 시술</span>
+                          <div style="display:flex;gap:5px;align-items:center;">
+                            <span style="font-weight:600;color:var(--ink-muted);">${remainOtherProcs.length ? `후속 ${remainOtherProcs.length}건` : '마지막 시술'}</span>
+                            <button class="btn btn-xs btn-blue" data-action="reopen-briefing" data-card-id="${esc(card.id)}">도면</button>
+                          </div>
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:4px;">
+                          ${inProgProcs
+                            .map(
+                              (p) => `
+                            <label style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border:1px solid var(--border-light);border-radius:6px;background:var(--bg-subtle);cursor:pointer;font-size:12px;">
+                              <span style="display:inline-flex;align-items:center;gap:6px;">
+                                <input type="checkbox" class="workpad-done-chk" value="${esc(p.uid)}" checked />
+                                <strong>${esc(p.name)}</strong> (${esc(p.optionLabel)})
+                              </span>
+                              <span class="num" style="color:var(--ink-muted);">${p.points}P</span>
+                            </label>
+                          `
+                            )
+                            .join('')}
+                        </div>
+                      </div>`
+                   : `<div style="font-size:12px;color:var(--ink-secondary);">
+                        <strong>시술:</strong> ${esc(doneProcs.map((p) => `${p.name}(${p.optionLabel})`).join(' + ') || '-')}
+                      </div>`
+               }
+
+               <div>
+                 <div class="field-label">
+                   <span>시술 · 차팅 메모</span>
+                   <div style="display:flex;gap:4px;">
+                     <button class="btn btn-xs" data-action="copy-chart-memo" data-card-id="${esc(card.id)}">복사</button>
+                     <button class="btn btn-xs" data-action="open-vegas-placeholder" data-card-id="${esc(card.id)}">VegaS 열기</button>
+                   </div>
+                 </div>
+                 <textarea id="workpad-chart-memo" class="textarea" rows="${state.ui.workpadWide ? 8 : 4}"
+                   placeholder="샷수·에너지·반응·특이사항 입력"
+                   data-action="edit-workpad-memo" data-card-id="${esc(card.id)}">${esc(card.chartMemo || '')}</textarea>
+               </div>
+
+               ${
+                 rxAlreadyDone
+                   ? `<div style="font-size:11.5px;color:#166534;background:#DCFCE7;padding:5px 8px;border-radius:6px;font-weight:700;">
+                        ✓ ${card.prescriptionStatus === 'dispensed' ? '처방전 전달·수납 완료됨' : '처방 입력 완료됨 (데스크 전달 대기)'}
+                      </div>`
+                   : `<label style="display:flex;align-items:center;justify-content:space-between;padding:7px 9px;border:1.5px solid ${needsRx ? 'var(--signal-rose)' : 'var(--border-light)'};background:${needsRx ? '#FFF5F5' : 'var(--bg-subtle)'};border-radius:7px;cursor:pointer;">
+                        <div>
+                          <strong style="font-size:12px;color:${needsRx ? 'var(--signal-rose)' : 'var(--ink-primary)'};">약 처방 필요 (데스크 귀가 보류)</strong>
+                          <div style="font-size:10.5px;color:var(--ink-muted);">체크하면 데스크 귀가가 보류되며 처방 완료 시 해제됩니다</div>
+                        </div>
+                        <input type="checkbox" data-action="toggle-workpad-rx" data-card-id="${esc(card.id)}" ${needsRx ? 'checked' : ''} style="width:17px;height:17px;" />
+                      </label>`
+               }
+
+               ${
+                 isInProgress
+                   ? `<div style="display:flex;gap:6px;">
+                        <button class="btn btn-sm" data-action="open-hold-modal" data-card-id="${esc(card.id)}" data-uid="${esc(inProgProcs[0]?.uid || '')}" ${offline ? 'disabled' : ''}>보류</button>
+                        <button class="btn btn-primary btn-flex" data-action="complete-workpad-procs" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>
+                          ${remainOtherProcs.length ? '시술 완료 (남은 시술 전환)' : '시술 완료 → 후관리 인계'}
+                        </button>
+                      </div>`
+                   : isReviewMode
+                   ? `<div style="display:flex;gap:6px;">
+                        <button class="btn btn-sm btn-block" data-action="toggle-workpad-card" data-card-id="${esc(card.id)}">접기</button>
+                      </div>`
+                   : `<div style="display:flex;gap:6px;">
+                        <button class="btn ${needsRx ? 'btn-danger' : 'btn-primary'} btn-block" data-action="finish-workpad-charting" data-card-id="${esc(card.id)}" ${offline && needsRx ? 'disabled' : ''}>
+                          ${needsRx ? '✓ 처방 · 차팅 완료 (귀가 보류 해제)' : '✓ 차팅 완료'}
+                        </button>
+                      </div>`
+               }
+             </div>`
+          : ''
+      }
     </div>
   `;
 }
@@ -560,28 +624,37 @@ function renderRegPanel(state, draft, caps) {
 
           <div class="selected-proc-list">
             ${draft.procedures
-              .map(
-                (p, idx) => `
-              <div class="selected-proc-item draggable-proc" draggable="true" data-drag-scope="draft" data-drag-idx="${idx}">
+              .map((p, idx) => {
+                const isDispLocked = p.disposition === 'deferred' || p.disposition === 'partial_cancel';
+                return `
+              <div class="selected-proc-item ${isDispLocked ? 'proc-disposition' : 'draggable-proc'}" ${isDispLocked ? '' : `draggable="true" data-drag-scope="draft" data-drag-idx="${idx}"`}>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
                   <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-                    <span class="drag-handle" title="드래그해서 순서 변경">⋮⋮</span>
+                    ${isDispLocked ? `<span class="badge ${p.disposition === 'partial_cancel' ? 'badge-rose' : 'badge-amber'}">${p.disposition === 'partial_cancel' ? '부분취소 잠금' : '이월 잠금'}</span>` : `<span class="drag-handle" title="드래그해서 순서 변경">⋮⋮</span>`}
                     <span class="badge badge-slate num">${idx + 1}</span>
                     <span class="badge ${p.part === '간호' ? 'badge-nurse' : p.part === '관리' ? 'badge-esthetic' : 'badge-amber'}">${p.part}</span>
                     <strong>${esc(p.name)}</strong> (${esc(p.optionLabel)})
                   </div>
-                  <button class="btn btn-xs btn-ghost" data-action="remove-draft-proc" data-idx="${idx}" title="삭제">✕</button>
+                  ${isDispLocked ? `<span style="font-size:10.5px;color:var(--ink-muted);">카드에서 전용 원복</span>` : `<button class="btn btn-xs btn-ghost" data-action="remove-draft-proc" data-idx="${idx}" title="삭제">✕</button>`}
                 </div>
                 ${renderNeedsCheck(state.catalog, p)}
-                <div style="display:flex;gap:6px;margin-top:5px;align-items:center;">
-                  <input class="input" style="padding:4px 7px;font-size:11.5px;" placeholder="시술 메모" value="${esc(p.memo)}" data-action="edit-draft-proc-memo" data-idx="${idx}" />
-                  <label style="white-space:nowrap;font-size:11.5px;display:inline-flex;align-items:center;gap:3px;">
-                    <input type="checkbox" ${p.sleep ? 'checked' : ''} data-action="toggle-draft-proc-sleep" data-idx="${idx}" /> 수면
-                  </label>
-                </div>
+                ${
+                  isDispLocked
+                    ? `<div style="font-size:11px;color:var(--ink-secondary);margin-top:4px;">정산 추적 항목은 일반 수정에서 삭제할 수 없습니다.</div>`
+                    : `<div style="display:flex;gap:6px;margin-top:5px;align-items:center;">
+                         <input class="input" style="padding:4px 7px;font-size:11.5px;" placeholder="시술 메모" value="${esc(p.memo)}" data-action="edit-draft-proc-memo" data-idx="${idx}" />
+                         ${
+                           state.settings.enableSedation
+                             ? `<label style="white-space:nowrap;font-size:11.5px;display:inline-flex;align-items:center;gap:3px;">
+                                  <input type="checkbox" ${p.sleep ? 'checked' : ''} data-action="toggle-draft-proc-sleep" data-idx="${idx}" /> 수면
+                                </label>`
+                             : ''
+                         }
+                       </div>`
+                }
               </div>
-            `
-              )
+            `;
+              })
               .join('')}
           </div>
         </div>
@@ -618,7 +691,7 @@ function renderRegPanel(state, draft, caps) {
   `;
 }
 
-function renderBoardPanel(state, caps) {
+function renderBoardPanel(state, caps, anim = {}) {
   const busyDoctorIds = new Set(
     state.cards
       .filter((c) => c.stage === 'active')
@@ -736,6 +809,7 @@ function renderBoardPanel(state, caps) {
         state.ui.boardViewMode === 'floorplan'
           ? `<div style="margin-top:12px;">${renderRoomsView(state, { embedded: true })}</div>`
           : `
+        ${renderNurseDeviceBar(state, caps)}
         <div class="board-controls">
           <div class="stage-tabs">
             ${stages
@@ -770,8 +844,12 @@ function renderBoardPanel(state, caps) {
           </div>
         </div>
 
-        <div style="margin-top:9px;display:flex;gap:8px;align-items:center;">
-          <input class="input" placeholder="고객명 · 차트번호 · 시술명 · 현재 위치 · 간호 메모 검색" value="${esc(state.ui.searchQuery)}" data-action="board-search" />
+        <div style="margin-top:9px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input class="input" style="flex:1;min-width:200px;" placeholder="고객명 · 차트번호 · 시술명 · 현재 위치 · 간호 메모 검색" value="${esc(state.ui.searchQuery)}" data-action="board-search" />
+          <div class="sub-tabs" title="카드 밀도 전환 (컴팩트 모드에서 카드 클릭 시 상세 펼침)">
+            <button class="sub-tab ${!state.ui.compactCards ? 'active' : ''}" data-action="set-compact-cards" data-compact="0">상세 카드</button>
+            <button class="sub-tab ${state.ui.compactCards ? 'active' : ''}" data-action="set-compact-cards" data-compact="1">컴팩트 카드</button>
+          </div>
           ${
             activeStage === 'completed'
               ? `<button class="btn btn-sm" data-action="toggle-hide-esthetic">${state.ui.hideCompletedEsthetic ? '관리 시술 표시' : '관리 단독 숨김'}</button>`
@@ -779,14 +857,14 @@ function renderBoardPanel(state, caps) {
           }
         </div>
 
-        ${renderStageBody(state, activeStage, stageCards, busyDoctorIds, caps)}
+        ${renderStageBody(state, activeStage, stageCards, busyDoctorIds, caps, anim)}
       `
       }
     </section>
   `;
 }
 
-function renderStageBody(state, stage, cards, busyDoctorIds, caps) {
+function renderStageBody(state, stage, cards, busyDoctorIds, caps, anim = {}) {
   if (cards.length === 0) {
     return `<div style="text-align:center;padding:42px 16px;color:var(--ink-muted);font-size:13px;">현재 단계에 해당하는 고객 카드가 없습니다.</div>`;
   }
@@ -1049,145 +1127,248 @@ function renderAnesthesiaBadgeBlock(card, an, { prominent = false, caps = null }
   `;
 }
 
+const CONTRA_RE = /알레르기|금기|임신|항응고|아스피린|켈로이드|쇼크|부작용/;
+
+// 카드용 조건부 마취 정보 (시술대기 N분과 동일하면 중복 숨김, 앞 시술 경과로 다르면서 20분↑ 시만 승격)
+function renderAnesthesiaCardTag(card, an, stage, caps, callDelay = null) {
+  if (an.state === 'none') return '';
+  const areaTxt = an.area ? `(${esc(an.area)})` : '';
+  const tags = [];
+  if (an.injection) {
+    tags.push(`<span class="clin-chip clin-chip-warn">+ 주사 마취</span>`);
+  }
+  if (an.state === 'expired') {
+    if (caps?.canSeeAnesthesiaSafetyAlert) return tags.join(''); // 상단 단일 경고에서 표시
+    if (stage === 'prep') tags.push(`<span class="clin-chip">마취 완료${areaTxt}</span>`);
+  } else if (an.state === 'running') {
+    if (stage === 'prep' || caps?.isClinicalSupport) {
+      tags.push(`<span class="clin-chip clin-chip-warn num">마취 ${an.remainMin}분 남음${areaTxt}</span>`);
+    }
+  } else if (an.state === 'finished') {
+    // 시술대기 N분과 동일한 숫자(±1분)이면 중복 생략; 앞 시술 거쳐 다르고 20분↑일 때만 노출
+    const sameAsCallWait = stage === 'waiting' && callDelay != null && Math.abs(an.sinceEndMin - callDelay) <= 1;
+    if (!sameAsCallWait && an.sinceEndMin >= 20) {
+      tags.push(`<span class="clin-chip clin-chip-warn num">마취후 ${an.sinceEndMin}분${areaTxt}</span>`);
+    }
+  }
+  return tags.join('');
+}
+
 function renderCard(state, card, stage, busyDoctorIds, caps, { dimmed = false, softOther = false } = {}) {
   const partType = getCardPartType(card);
   const desigDoc = getDoctorById(state.doctors, card.designatedDoctorId);
   const loc = getCardLocation(card);
-  const pts = getCardPoints(card);
   const an = getAnesthesiaStatus(card, state.simMinutes);
   const callDelay = getCardCallDelayMin(card, state.simMinutes);
   const handoverDelay = getAftercareHandoverDelayMin(card, state.simMinutes);
   const outRisk = getOuttimeRisk(card, state.simMinutes, state.settings);
   const delayInfo = getCardDelayAccumulation(card, state.simMinutes, state.settings, caps);
-  const prepInfo = stage === 'prep' ? getPrepPriorityInfo(card, state.simMinutes) : null;
+  const prepInfo = stage === 'prep' ? getPrepPriorityInfo(card, state.simMinutes, state.settings) : null;
   const offline = isOfflineLocked(state);
 
   const isAnestSafetyDanger = an.state === 'expired' && caps.canSeeAnesthesiaSafetyAlert;
-  const isCallDanger = stage === 'waiting' && callDelay !== null && callDelay >= state.settings.slaCallToStartMin;
-  const hasHoldWarning = card.procedures.some((p) => p.status !== 'completed' && p.holdReason);
-  const cardSlaCls = isAnestSafetyDanger || isCallDanger || hasHoldWarning || outRisk.level === 'danger' ? 'sla-danger' : outRisk.level === 'warn' || delayInfo.isDelayed ? 'sla-warn' : '';
+  // 일반 대기로 재촉하지 않고, 실제 퇴실 약속(아웃타임)·안전(금기/마취제거/보류)만 강하게 강조
+  const hasHoldWarning = activeProcs(card).some((p) => p.status !== 'completed' && p.holdReason);
+  const hasContraNote = CONTRA_RE.test(card.requestNote || '') || (card.comments || []).some((cm) => CONTRA_RE.test(cm.text || ''));
+  const cardEdgeCls =
+    hasContraNote || isAnestSafetyDanger || hasHoldWarning || outRisk.level === 'danger'
+      ? 'card-edge-danger'
+      : outRisk.level === 'warn'
+      ? 'card-edge-warn'
+      : '';
 
   const regMin = card.timestamps?.arrivedMin ?? card.timestamps?.registeredMin ?? state.simMinutes;
   const completedMin = card.timestamps?.completedMin ?? null;
   const totalStayMin = completedMin != null ? Math.max(0, completedMin - regMin) : Math.max(0, state.simMinutes - regMin);
-  const outLabel = outRisk.label;
   const todayDate = state.ui.recordDate || '2026-12-29';
   const cardSales = (state.cosmeticSales || []).filter((s) => !s.canceledAt && s.chartNo === card.chartNo && s.date === todayDate);
   const cardSalesTotal = cardSales.reduce((acc, s) => acc + (Number(s.price) || 0) * (Number(s.qty) || 1), 0);
   const cardComments = Array.isArray(card.comments) ? card.comments : [];
+  const commentOpen = state.ui.openCommentCardId === card.id;
+  const dispositions = getCardDispositions(card);
+  const unsettledDisps = dispositions.filter((p) => !p.deskSettled);
+  const showSedation = isCardSedationVisible(card, state.settings);
+  const hasActiveSedation = activeProcs(card).some((p) => p.sleep) || Boolean(card.sedation?.enabled);
 
-  return `
-    <article class="p-card part-${partType} ${cardSlaCls} ${dimmed ? 'card-dimmed' : ''} ${softOther ? 'card-other-dimmed' : ''}">
-      <div class="card-top">
-        <div class="card-top-row">
+  // 컴팩트 카드 모드 (개별 펼침 상태가 아닐 때 2줄 요약 + 핵심 경고 항상 노출)
+  const expandedIds = Array.isArray(state.ui.expandedCardIds) ? state.ui.expandedCardIds : [];
+  if (state.ui.compactCards && !expandedIds.includes(card.id)) {
+    const filteredProcs = activeProcs(card).filter((p) => stage === 'completed' || stage === 'aftercare' || p.status !== 'completed');
+    const coreProcs = filteredProcs.map((p) => p.name).slice(0, 2).join(' + ');
+    const moreCnt = Math.max(0, filteredProcs.length - 2);
+    return `
+      <article class="p-card p-card-compact part-${partType} ${cardEdgeCls} ${dimmed ? 'card-dimmed' : ''} ${softOther ? 'card-other-dimmed' : ''}">
+        <div class="card-top-row" style="cursor:pointer;" data-action="toggle-card-expand" data-card-id="${esc(card.id)}" title="클릭해서 상세 펼치기">
           <div class="card-id">
+            <span class="loc-pill ${loc ? 'assigned' : ''}">${esc(loc || '미배정')}</span>
+            <span class="cust-name">${esc(card.name)}</span>
             <span class="chart-no num">#${esc(card.chartNo)}</span>
             ${card.tags?.includes('★') ? '<span class="vip-star">★</span>' : ''}
-            <span class="cust-name">${esc(card.name)}</span>
-            <span class="badge badge-slate num">${pts}P</span>
-            ${countNeedsCheck(card.procedures) ? '<span class="badge badge-amber">확인 필요</span>' : ''}
-            ${card.postPayPending ? '<span class="badge badge-amber">💳 후수납 추가</span>' : ''}
-            ${card.consultPending ? '<span class="badge badge-rose">💬 추가상담 대기</span>' : ''}
+            ${hasContraNote ? '<span class="badge badge-rose">⚠ 금기</span>' : ''}
+            ${hasActiveSedation ? '<span class="badge badge-rose">수면</span>' : ''}
+            ${unsettledDisps.length ? `<span class="badge badge-amber">이월·환불 ${unsettledDisps.length}</span>` : ''}
+            ${card.prescriptionStatus === 'needed' ? `<span class="badge ${isRxUrgentBlocker(card) ? 'badge-rose' : 'badge-amber'}">처방대기</span>` : ''}
+            ${hasHoldWarning ? '<span class="badge badge-rose">보류</span>' : ''}
+            ${outRisk.level === 'danger' ? `<span class="badge badge-rose num">~${esc(card.outTime)}</span>` : stage === 'waiting' && callDelay !== null ? `<span class="badge badge-slate num">대기 ${callDelay}분</span>` : ''}
           </div>
-          <div style="display:flex;gap:3px;align-items:center;">
-            ${caps.canAddProc ? `<button class="btn btn-xs btn-ghost" data-action="open-add-proc-to-card" data-card-id="${esc(card.id)}" title="추가 시술 · 상담 · 가격안내">+추가</button>` : ''}
-            <button class="btn btn-xs btn-ghost" data-action="open-waterfall-modal" data-card-id="${esc(card.id)}">타임라인</button>
-            ${card.stage !== 'cancelled' && card.stage !== 'completed' && !caps.isCounselor ? `<button class="btn btn-xs btn-ghost" data-action="cancel-card" data-card-id="${esc(card.id)}" title="취소">✕</button>` : ''}
-          </div>
+          <button class="btn-icon-quiet" data-action="toggle-card-expand" data-card-id="${esc(card.id)}">▾</button>
         </div>
-        <div class="card-top-row">
-          <div class="meta-row">
-            <span style="color:var(--ink-secondary);font-weight:600;white-space:nowrap;">지정: ${esc(desigDoc ? desigDoc.name : '미지정')}</span>
-            <span class="badge ${loc ? 'badge-nurse' : 'badge-slate'}">위치: ${esc(loc || '미배정')}</span>
-            ${dimmed && desigDoc && state.currentDoctorId && desigDoc.id !== state.currentDoctorId ? `<span class="badge badge-amber">타 원장(${esc(desigDoc.name)}) 지정</span>` : ''}
-          </div>
-        <!-- 통합 시간 흐름 바: 내원 → 희망/퇴실 · 지연 누적 -->
-        <div class="card-time-strip num">
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-            <span><strong>내원 ${fmtMin(regMin)}</strong></span>
-            <span>→</span>
-            ${
-              completedMin != null
-                ? `<span style="color:var(--accent-teal-dark);font-weight:800;">퇴실 ${fmtMin(completedMin)} (총 ${totalStayMin}분)</span>`
-                : card.outTime
-                ? `<button class="outtime-btn ${outRisk.level === 'danger' ? 'set' : outRisk.level === 'warn' ? 'warn' : 'set-calm'} num" data-action="open-outtime-modal" data-card-id="${esc(card.id)}">희망 ${esc(outLabel)}</button>`
-                : `<button class="outtime-btn num" data-action="open-outtime-modal" data-card-id="${esc(card.id)}">+ 희망아웃타임</button>`
-            }
-            ${delayInfo.currentStageWaitMin >= 5 && (stage === 'reception' || stage === 'desk') ? `<span class="badge badge-amber num">${esc(delayInfo.currentStageLabel)} ${delayInfo.currentStageWaitMin}분</span>` : ''}
-            ${delayInfo.totalDelayMin > 0 ? `<span class="badge ${delayInfo.isDelayed ? 'badge-rose' : 'badge-amber'} num" title="접수·상담·콜·인계에서 실제 지연·막힘이 누적된 시간">지연 +${delayInfo.totalDelayMin}분</span>` : ''}
-          </div>
-          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-            ${card.prescriptionStatus !== 'none' ? `<span class="badge ${isRxUrgentBlocker(card) ? 'badge-rose' : card.prescriptionStatus === 'needed' || card.prescriptionStatus === 'entered' ? 'badge-amber' : 'badge-green'}">${RX_STATUS_LABELS[card.prescriptionStatus]}</span>` : ''}
-            ${card.rxOverride ? `<span class="badge badge-amber" title="${esc(card.rxOverride.reasonText)}">예외해제(${esc(card.rxOverride.by)})</span>` : ''}
-          </div>
+        <div class="card-top-row" style="font-size:12px;color:var(--ink-secondary);">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            <strong style="color:var(--ink-primary);">${esc(coreProcs || '후관리')}</strong>${moreCnt ? ` 외 ${moreCnt}건` : ''}${desigDoc ? ` · 지정 ${esc(desigDoc.name)}` : ''}${an.injection ? ' · +주사마취' : ''}
+          </span>
+          <span class="num" style="font-size:11px;flex-shrink:0;">
+            ${completedMin != null ? `퇴실 ${fmtMin(completedMin)}` : stage === 'waiting' && callDelay !== null ? `대기 ${callDelay}분` : `내원 ${fmtMin(regMin)}`}
+          </span>
+        </div>
+      </article>
+    `;
+  }
+
+  // 3자 합의 시간 표시 단일화: 카드 헤더 우측에는 시간 숫자 딱 1개만 (누적 지연·기준 초과 문구 제거, 색으로만 단계 구분)
+  // 아웃타임 위험/임박 시 아웃타임이 현 단계 대기시간을 대체해 최우선 승격
+  let headerTimePill = '';
+  if (stage === 'completed' && completedMin != null) {
+    headerTimePill = `<span class="card-timer-pill num">퇴실 ${fmtMin(completedMin)} · ${totalStayMin}분</span>`;
+  } else if (outRisk.level === 'danger' || outRisk.level === 'warn') {
+    headerTimePill = `<button class="card-timer-pill ${outRisk.level === 'danger' ? 'danger' : 'warn'} num" style="border:none;cursor:pointer;font-family:inherit;" data-action="open-outtime-modal" data-card-id="${esc(card.id)}" title="${esc(outRisk.reason)}">~${esc(outRisk.label)}</button>`;
+  } else if (stage === 'waiting' && callDelay !== null) {
+    headerTimePill = `<span class="card-timer-pill num">대기 ${callDelay}분</span>`;
+  } else if (stage === 'in_progress') {
+    const inProg = activeProcs(card).find((p) => p.status === 'in_progress');
+    if (inProg && inProg.startMin != null) {
+      const elapsed = Math.max(0, state.simMinutes - inProg.startMin);
+      const est = Number(inProg.expectedMin) || 15;
+      headerTimePill = `<span class="card-timer-pill ${elapsed > est ? 'warn' : ''} num">${elapsed}/${est}분</span>`;
+    }
+  } else if ((stage === 'reception' || stage === 'desk') && delayInfo.currentStageWaitMin > 0) {
+    headerTimePill = `<span class="card-timer-pill ${delayInfo.currentStageWaitMin >= 10 ? 'warn' : ''} num">대기 ${delayInfo.currentStageWaitMin}분</span>`;
+  } else if (card.outTime) {
+    headerTimePill = `<button class="card-timer-pill num" style="border:none;cursor:pointer;font-family:inherit;" data-action="open-outtime-modal" data-card-id="${esc(card.id)}">~${esc(card.outTime)}</button>`;
+  }
+
+  // 카드당 핵심 행동 경고 슬롯 (안전/처방잠금/인계지연 등 즉시 조치 필요 시에만, 정상 시 0개)
+  const criticalSignals = [];
+  if (isAnestSafetyDanger) {
+    criticalSignals.push(`
+      <div class="card-signal danger">
+        <span class="num"><strong>마취 ${card.anesthesia.durationMin}분 완료 · 제거 필요</strong>${an.area ? ` (${esc(an.area)})` : ''}${caps.canSeeAnesthesiaNeglectStats ? ` · 관리자 +${an.neglectMin}m` : ''}</span>
+      </div>
+    `);
+  }
+  if (card.prescriptionStatus === 'needed' || card.prescriptionStatus === 'entered') {
+    criticalSignals.push(`
+      <div class="card-signal ${isRxUrgentBlocker(card) || card.prescriptionStatus === 'needed' ? 'danger' : 'warn'}">
+        <span>${card.prescriptionStatus === 'needed' ? '처방 미입력 · 귀가 보류' : '처방 입력 완료 · 데스크 전달 확인'}</span>
+        <div style="display:flex;gap:4px;flex-shrink:0;">
+          ${card.prescriptionStatus === 'needed' && caps.canOverrideRxLock ? `<button class="btn btn-xs btn-amber" data-action="open-rx-override-modal" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>예외 해제</button>` : ''}
+          ${card.prescriptionStatus === 'entered' && caps.canOperateAftercare ? `<button class="btn btn-xs btn-primary" data-action="mark-rx-dispensed" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>전달 완료</button>` : ''}
+        </div>
+      </div>
+    `);
+  }
+  if (stage === 'aftercare' && card.timestamps.aftercareStartMin == null && handoverDelay !== null && handoverDelay >= state.settings.slaAftercareHandoverMin) {
+    criticalSignals.push(`
+      <div class="card-signal danger">
+        <span class="num">후관리 인계 대기 ${handoverDelay}분</span>
+        ${caps.canOperateAftercare ? `<button class="btn btn-xs btn-primary" data-action="start-aftercare" data-card-id="${esc(card.id)}">후관리 시작</button>` : ''}
+      </div>
+    `);
+  }
+
+  // 조건부 필수 임상 태그 (지정 원장 · + 주사 마취 · 조건부 마취 경과 — 있을 때만 표시, 없으면 공간 0)
+  const clinChips = [];
+  if (desigDoc) {
+    const isOtherDesig = Boolean(state.currentDoctorId && desigDoc.id !== state.currentDoctorId);
+    clinChips.push(`<span class="clin-chip ${isOtherDesig ? 'clin-chip-warn' : 'clin-chip-doc'}">지정 · ${esc(desigDoc.name)}</span>`);
+  }
+  const anestTagHtml = renderAnesthesiaCardTag(card, an, stage, caps, callDelay);
+  if (anestTagHtml) clinChips.push(anestTagHtml);
+  if (stage !== 'waiting' && stage !== 'in_progress' && stage !== 'completed' && !card.outTime) {
+    clinChips.push(`<button class="meta-link-btn num" data-action="open-outtime-modal" data-card-id="${esc(card.id)}">+ 아웃타임</button>`);
+  }
+  if (card.rxOverride) {
+    clinChips.push(`<span class="clin-chip clin-chip-warn" title="${esc(card.rxOverride.reasonText)}">처방예외(${esc(card.rxOverride.by)})</span>`);
+  }
+
+  // 요청사항 + 코멘트 통합 블록('확인 · 전달') 구성 — 알레르기/금기 키워드는 최상단 빨간 줄 분리
+  const hasNotes = Boolean(card.requestNote) || cardComments.length > 0;
+  const reqIsContra = CONTRA_RE.test(card.requestNote || '');
+
+  return `
+    <article class="p-card part-${partType} ${cardEdgeCls} ${dimmed ? 'card-dimmed' : ''} ${softOther ? 'card-other-dimmed' : ''} ${currentRenderAnim.expandedCardId === card.id ? 'anim-card-expand' : ''}">
+      <!-- 1구역: 위치 + 이름 + 단일 시간 신호 -->
+      <div class="card-head-v2">
+        <div class="card-id">
+          <span class="loc-pill ${loc ? 'assigned' : ''}">${esc(loc || '미배정')}</span>
+          <span class="cust-name">${esc(card.name)}</span>
+          <span class="chart-no num">#${esc(card.chartNo)}</span>
+          ${card.tags?.includes('★') ? '<span class="vip-star">★</span>' : ''}
+          ${hasActiveSedation ? '<span class="badge badge-rose">수면</span>' : ''}
+          ${countNeedsCheck(card.procedures) ? '<span class="badge badge-amber">확인</span>' : ''}
+          ${unsettledDisps.length ? `<span class="badge badge-amber">이월·환불 ${unsettledDisps.length}</span>` : ''}
+          ${card.postPayPending ? '<span class="badge badge-amber">후수납</span>' : ''}
+          ${card.consultPending ? '<span class="badge badge-rose">추가상담</span>' : ''}
+        </div>
+        <div class="card-head-right">
+          ${headerTimePill}
+          ${state.ui.compactCards ? `<button class="btn-icon-quiet" data-action="toggle-card-expand" data-card-id="${esc(card.id)}" title="접기">▴</button>` : ''}
+          ${stage !== 'cancelled' ? `<button class="btn-icon-quiet ${hasNotes || commentOpen ? 'has-note' : ''}" data-action="toggle-comment-compose" data-card-id="${esc(card.id)}" title="확인·전달 메모 추가">${cardComments.length ? `💬${cardComments.length}` : '+ 전달'}</button>` : ''}
+          ${caps.canAddProc ? `<button class="btn-icon-quiet" data-action="open-add-proc-to-card" data-card-id="${esc(card.id)}" title="추가 시술 · 상담 · 가격안내">+추가</button>` : ''}
+          <button class="btn-icon-quiet" data-action="open-waterfall-modal" data-card-id="${esc(card.id)}" title="전체 타임라인 · 포인트 · 마취 상세">상세</button>
+          ${card.stage !== 'cancelled' && card.stage !== 'completed' && !caps.isCounselor ? `<button class="btn-icon-quiet" data-action="cancel-card" data-card-id="${esc(card.id)}" title="취소">✕</button>` : ''}
         </div>
       </div>
 
+      ${criticalSignals.join('')}
+
       ${
-        outRisk.level === 'danger' || outRisk.level === 'warn'
-          ? `<div class="sla-banner ${outRisk.level === 'danger' ? 'danger' : 'warn'}">
-               <span>⏰ 아웃타임 경고 · ${esc(outRisk.reason)}</span>
-             </div>`
+        showSedation && hasActiveSedation && (stage === 'prep' || stage === 'waiting' || stage === 'in_progress' || stage === 'aftercare')
+          ? renderSedationSafetyBox(state, card, caps, offline)
           : ''
       }
 
-      <!-- 마취 상태 (3단계 역할 분리) -->
-      ${renderAnesthesiaBadgeBlock(card, an, { caps })}
+      <!-- 2구역: 시술 전체 목록 (최우선 시선) -->
+      <div class="proc-list-v2">
+        ${card.procedures.map((p, idx) => renderProcItem(state, card, p, idx, stage, busyDoctorIds, caps)).join('')}
+      </div>
 
-      ${
-        stage === 'waiting' && callDelay !== null
-          ? `<div class="sla-banner ${isCallDanger ? 'danger' : 'warn'}">
-               <span class="num">시술대기 +${callDelay}분</span>
-               <span>${isCallDanger ? `기준(${state.settings.slaCallToStartMin}분) 초과` : '원장 입실 대기'}</span>
-             </div>`
-          : ''
-      }
+      <!-- 조건부 핵심 태그 (지정 원장 · + 주사 마취 · 마취 20분↑ 초과 시만 노출) -->
+      ${clinChips.length ? `<div class="clin-chips-row">${clinChips.join('')}</div>` : ''}
 
+      <!-- 3구역: 확인 · 전달 통합 블록 (요청사항 + 직원/원장 코멘트 동일 카테고리) -->
       ${
-        stage === 'aftercare' && card.timestamps.aftercareStartMin == null && handoverDelay !== null
-          ? `<div class="sla-banner ${handoverDelay >= state.settings.slaAftercareHandoverMin ? 'danger' : 'warn'}">
-               <span class="num">원장 종료 후 인계 대기 +${handoverDelay}분</span>
-               ${caps.canOperateAftercare ? `<button class="btn btn-xs btn-primary" data-action="start-aftercare" data-card-id="${esc(card.id)}">후관리 시작</button>` : ''}
-             </div>`
-          : ''
-      }
-
-      ${
-        card.prescriptionStatus === 'needed' || card.prescriptionStatus === 'entered'
-          ? `<div class="rx-lock-banner">
-               <span>${card.prescriptionStatus === 'needed' ? '🔒 처방전 대기(원장 미입력) — 귀가 보류' : '💊 처방 입력 완료 — 데스크 전달·수납 확인 필요'}</span>
-               <div style="display:flex;gap:4px;flex-shrink:0;">
-                 ${card.prescriptionStatus === 'needed' && caps.canOverrideRxLock ? `<button class="btn btn-xs btn-amber" data-action="open-rx-override-modal" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>VegaS 확인 · 예외 해제</button>` : ''}
-                 ${card.prescriptionStatus === 'entered' && caps.canOperateAftercare ? `<button class="btn btn-xs btn-primary" data-action="mark-rx-dispensed" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>전달·수납 완료</button>` : ''}
+        hasNotes || commentOpen
+          ? `<div class="card-notes-box ${hasContraNote ? 'has-contra' : ''}">
+               <div class="card-notes-head">
+                 <span>확인 · 전달</span>
+                 ${stage !== 'cancelled' && !commentOpen ? `<button class="btn-icon-quiet" data-action="toggle-comment-compose" data-card-id="${esc(card.id)}">+ 추가</button>` : ''}
                </div>
-             </div>`
-          : ''
-      }
-
-      ${card.requestNote ? `<div class="request-box">요청: ${esc(card.requestNote)}</div>` : ''}
-
-      <!-- 카드별 전 직군 코멘트 (원장 선제 준비 요청 · 간호/코디 메모 — 작성자·직군 표시) -->
-      ${
-        cardComments.length > 0 || stage !== 'cancelled'
-          ? `<div class="card-comments-box">
+               ${
+                 card.requestNote
+                   ? `<div class="note-line ${reqIsContra ? 'is-contra' : ''}">
+                        <span class="note-src ${reqIsContra ? 'src-contra' : 'src-cust'}">${reqIsContra ? '⚠ 금기' : '요청'}</span>
+                        <span class="note-body">${esc(card.requestNote)}</span>
+                      </div>`
+                   : ''
+               }
                ${cardComments
-                 .map(
-                   (cm) => `
-                 <div class="card-comment-item ${cm.isPrepRequest ? 'prep-req' : ''}">
-                   <span class="badge ${cm.role === '원장' ? 'badge-nurse' : cm.role === '간호팀' ? 'badge-rose' : cm.role === '관리팀' ? 'badge-esthetic' : 'badge-slate'}" style="font-size:10px;">
-                     ${esc(cm.author)} · ${esc(cm.role)}
-                   </span>
-                   <span style="flex:1;">${cm.isPrepRequest ? '<strong>[준비요청]</strong> ' : ''}${esc(cm.text)}</span>
-                   <span class="num" style="font-size:10px;color:var(--ink-muted);">${esc(cm.time)}</span>
-                 </div>
-               `
-                 )
+                 .map((cm) => {
+                   const isContra = CONTRA_RE.test(cm.text || '');
+                   return `
+                     <div class="note-line ${isContra ? 'is-contra' : cm.isPrepRequest ? 'is-prep-req' : ''}">
+                       <span class="note-src ${isContra ? 'src-contra' : ''}">${isContra ? '⚠ 금기' : esc(cm.author)}</span>
+                       <span class="note-body">${cm.isPrepRequest ? '<strong>[준비요청]</strong> ' : ''}${esc(cm.text)}</span>
+                       <span class="note-time num">${esc(cm.time)}</span>
+                     </div>
+                   `;
+                 })
                  .join('')}
                ${
-                 stage !== 'cancelled'
-                   ? `<div class="card-comment-compose">
-                        <input class="input card-comment-input" data-comment-card-id="${esc(card.id)}" placeholder="${caps.isDoctor && stage === 'prep' ? '간호·관리팀에 준비 요청 코멘트 남기기...' : '코멘트 입력 (직군·이름 자동 표기)...'}" />
-                        <button class="btn btn-xs" data-action="add-card-comment" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>${caps.isDoctor && stage === 'prep' ? '준비요청' : '코멘트'}</button>
+                 commentOpen && stage !== 'cancelled'
+                   ? `<div class="card-comment-compose" style="margin-top:3px;">
+                        <input class="input card-comment-input" data-comment-card-id="${esc(card.id)}" placeholder="${caps.isDoctor && stage === 'prep' ? '간호·관리팀에 준비 요청 남기기...' : '전달·주의사항 입력 (Enter)...'}" />
+                        <button class="btn btn-xs btn-primary" data-action="add-card-comment" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>등록</button>
                       </div>`
                    : ''
                }
@@ -1195,20 +1376,19 @@ function renderCard(state, card, stage, busyDoctorIds, caps, { dimmed = false, s
           : ''
       }
 
-      <!-- 홈케어 제품 판매 내역 (카드·데스크 수납 연동 및 즉시 취소) -->
       ${
         cardSales.length > 0
           ? `<div class="card-homecare-box">
-               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
-                 <strong style="font-size:11.5px;color:var(--accent-teal-dark);">🧴 홈케어 판매 (${cardSales.length}건 · 수납 +${fmtPrice(cardSalesTotal)})</strong>
+               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                 <strong style="font-size:11px;color:var(--accent-teal-dark);">🧴 홈케어 ${cardSales.length}건 (+${fmtPrice(cardSalesTotal)})</strong>
                </div>
                ${cardSales
                  .map((s) => {
                    const canCancel = !offline && (s.staffName === state.currentUserName || caps.canEditOthersPersonal);
                    return `
-                     <div style="display:flex;justify-content:space-between;align-items:center;gap:5px;font-size:11.5px;padding:2px 0;">
-                       <span><strong>${esc(s.nameSnapshot)}</strong> ×${s.qty} <span class="num">(${fmtPrice(s.price * s.qty)})</span> · <span style="color:var(--ink-muted);">판매: ${esc(s.staffName)}</span></span>
-                       ${canCancel ? `<button class="btn btn-xs btn-danger-outline" data-action="${s.staffName === state.currentUserName ? 'cancel-cosmetic-sale' : 'admin-cancel-cosmetic-sale'}" data-sale-id="${esc(s.id)}">취소</button>` : ''}
+                     <div style="display:flex;justify-content:space-between;align-items:center;gap:5px;font-size:11px;padding-top:2px;">
+                       <span>${esc(s.nameSnapshot)} ×${s.qty} · ${esc(s.staffName)}</span>
+                       ${canCancel ? `<button class="btn-icon-quiet" data-action="${s.staffName === state.currentUserName ? 'cancel-cosmetic-sale' : 'admin-cancel-cosmetic-sale'}" data-sale-id="${esc(s.id)}">취소</button>` : ''}
                      </div>
                    `;
                  })
@@ -1217,16 +1397,11 @@ function renderCard(state, card, stage, busyDoctorIds, caps, { dimmed = false, s
           : ''
       }
 
-      <!-- 준비중: 간호·관리팀 전용 준비 체크 + 미완료 항목 안내 + 간호 인라인 메모 (원장·상담실장은 읽기 전용 요약!) -->
+      <!-- 준비중: 간호·관리팀 전용 콤팩트 체크 -->
       ${stage === 'prep' ? renderPrepControls(state, card, caps, prepInfo) : ''}
 
-      <!-- 시술 항목별 독립 상태 목록 (드래그 순서 변경 + 묶음 콜/시작 + 양방향 삭제) -->
-      <div class="proc-list">
-        ${card.procedures.map((p, idx) => renderProcItem(state, card, p, idx, stage, busyDoctorIds, caps)).join('')}
-      </div>
-
+      <!-- 4구역: 단일 라인 액션 푸터 -->
       ${renderStageBatchControls(state, card, stage, busyDoctorIds, caps)}
-
       ${renderCardFooterActions(state, card, stage, caps)}
     </article>
   `;
@@ -1236,41 +1411,68 @@ function renderPrepControls(state, card, caps, prepInfo) {
   const loc = getCardLocation(card);
   if (!caps.canOperatePrep) {
     return `
-      <div style="font-size:11.5px;color:var(--ink-secondary);background:var(--bg-subtle);padding:6px 8px;border-radius:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-        <span>준비 현황:</span>
-        <span>${card.prepChecks.cleansed ? '✓ 세안' : '☐ 세안'}</span>
-        <span>${card.prepChecks.medReady ? '✓ 약물·장비' : '☐ 약물·장비'}</span>
-        <span>${card.prepChecks.consentSigned ? '✓ 동의서' : '☐ 동의서'}</span>
-        ${card.nurseMemo ? `<span style="color:var(--accent-teal-dark);font-weight:700;">· 간호메모: ${esc(card.nurseMemo)}</span>` : ''}
+      <div class="card-meta-line">
+        <span>${card.prepChecks.cleansed ? '✓세안' : '☐세안'}</span>
+        <span class="meta-sep">·</span>
+        <span>${card.prepChecks.medReady ? '✓약물·장비' : '☐약물·장비'}</span>
+        <span class="meta-sep">·</span>
+        <span>${card.prepChecks.consentSigned ? '✓동의서' : '☐동의서'}</span>
+        ${card.nurseMemo ? `<span class="meta-sep">·</span><strong style="color:var(--accent-teal-dark);">${esc(card.nurseMemo)}</strong>` : ''}
       </div>
     `;
   }
 
   return `
-    <div style="display:flex;flex-direction:column;gap:5px;">
-      ${
-        prepInfo && prepInfo.missing.length > 0
-          ? `<div style="font-size:11px;color:#9A3412;background:#FFF7ED;padding:4px 7px;border-radius:5px;">
-               남은 준비: <strong>${esc(prepInfo.missing.join(' · '))}</strong>
-             </div>`
-          : `<div style="font-size:11px;color:#166534;background:#DCFCE7;padding:4px 7px;border-radius:5px;font-weight:700;">
-               ✓ 준비 완료 — 아래에서 원장님 콜 가능
-             </div>`
-      }
+    <div style="display:flex;flex-direction:column;gap:5px;padding-top:2px;">
       <div class="prep-checks">
         <button class="prep-chip ${card.prepChecks.cleansed ? 'done' : ''}" data-action="toggle-prep-check" data-card-id="${esc(card.id)}" data-key="cleansed">${card.prepChecks.cleansed ? '✓' : '☐'} 세안</button>
         <button class="prep-chip ${card.prepChecks.medReady ? 'done' : ''}" data-action="toggle-prep-check" data-card-id="${esc(card.id)}" data-key="medReady">${card.prepChecks.medReady ? '✓' : '☐'} 약물·장비</button>
         <button class="prep-chip ${card.prepChecks.consentSigned ? 'done' : ''}" data-action="toggle-prep-check" data-card-id="${esc(card.id)}" data-key="consentSigned">${card.prepChecks.consentSigned ? '✓' : '☐'} 동의서</button>
+        <button class="btn btn-xs" data-action="open-room-modal" data-card-id="${esc(card.id)}">${loc ? `위치:${esc(loc)}` : '+ 위치'}</button>
+        <button class="btn btn-xs" data-action="open-assign-doc-modal" data-card-id="${esc(card.id)}">지정</button>
+        ${
+          state.settings.showCombinedCleanseAnestBtn && !card.prepChecks.cleansed && !card.anesthesia?.active
+            ? `<button class="btn btn-xs btn-primary" data-action="cleanse-and-anesthesia" data-card-id="${esc(card.id)}" data-min="${state.settings.defaultAnesthesiaMin}">세안+마취</button>`
+            : `<button class="btn btn-xs" data-action="start-anesthesia" data-card-id="${esc(card.id)}" data-min="${state.settings.defaultAnesthesiaMin}">마취 ${state.settings.defaultAnesthesiaMin}m</button>`
+        }
+        <button class="btn btn-xs" data-action="open-anesthesia-modal" data-card-id="${esc(card.id)}">상세</button>
       </div>
-      <div style="display:flex;flex-wrap:wrap;gap:5px;">
-        <button class="btn btn-xs" data-action="open-room-modal" data-card-id="${esc(card.id)}">
-          ${loc ? `현재 위치: ${esc(loc)}` : '현재 위치 배정'}
-        </button>
-        <button class="btn btn-xs" data-action="open-assign-doc-modal" data-card-id="${esc(card.id)}">+ 지정원장</button>
-        <button class="btn btn-xs" data-action="start-anesthesia" data-card-id="${esc(card.id)}" data-min="${state.settings.defaultAnesthesiaMin}">마취 ${state.settings.defaultAnesthesiaMin}분</button>
-        <button class="btn btn-xs" data-action="open-anesthesia-modal" data-card-id="${esc(card.id)}">마취 상세/주사</button>
+      <input class="input" style="padding:3px 7px;font-size:11px;border-color:transparent;background:var(--bg-subtle);" placeholder="간호 메모 (예: 면도 완료, 겔 세팅)" value="${esc(card.nurseMemo || '')}" data-action="edit-nurse-memo" data-card-id="${esc(card.id)}" />
+    </div>
+  `;
+}
+
+function renderSedationSafetyBox(state, card, caps, offline) {
+  const sd = card.sedation || { enabled: true, fastingChecked: false, consentChecked: false, guardianChecked: false, recoveryStartMin: null, recoveryMin: 30, dischargeApprovedBy: '' };
+  const safe = getSedationSafetyStatus(card, state.simMinutes);
+  const canOperateSedation = caps.canOperatePrep || caps.canOperateAftercare || caps.isDoctor;
+  const recElapsed = sd.recoveryStartMin != null ? Math.max(0, state.simMinutes - sd.recoveryStartMin) : null;
+  const recRemain = recElapsed != null ? Math.max(0, (sd.recoveryMin || 30) - recElapsed) : null;
+
+  return `
+    <div style="background:#FFF1F2;border:1.5px solid #FDA4AF;border-radius:7px;padding:7px 9px;display:flex;flex-direction:column;gap:5px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+        <strong style="font-size:11.5px;color:#991B1B;">🩺 수면마취 안전 프로토콜</strong>
+        ${
+          sd.dischargeApprovedBy
+            ? `<span class="badge badge-green">의료진 퇴실 승인 (${esc(sd.dischargeApprovedBy)})</span>`
+            : recElapsed != null
+            ? `<span class="badge ${recRemain === 0 ? 'badge-amber' : 'badge-rose'} num">회복실 ${recElapsed}분 경과${recRemain > 0 ? ` (${recRemain}분 남음)` : ' · 의식/보행 확인 후 승인 가능'}</span>`
+            : canOperateSedation
+            ? `<button class="btn btn-xs btn-danger-outline" data-action="start-sedation-recovery" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>회복실 타이머 시작 (30분)</button>`
+            : `<span class="badge badge-slate">회복실 대기</span>`
+        }
       </div>
-      <input class="input" style="padding:4px 8px;font-size:11.5px;" placeholder="간호·관리팀 현장 메모 (예: 면도 완료, 겔 준비됨)" value="${esc(card.nurseMemo || '')}" data-action="edit-nurse-memo" data-card-id="${esc(card.id)}" />
+      <div class="prep-checks">
+        <button class="prep-chip ${sd.fastingChecked ? 'done' : ''}" data-action="toggle-sedation-check" data-card-id="${esc(card.id)}" data-key="fastingChecked" ${offline || !canOperateSedation ? 'disabled' : ''}>${sd.fastingChecked ? '✓' : '☐'} 금식 확인</button>
+        <button class="prep-chip ${sd.consentChecked ? 'done' : ''}" data-action="toggle-sedation-check" data-card-id="${esc(card.id)}" data-key="consentChecked" ${offline || !canOperateSedation ? 'disabled' : ''}>${sd.consentChecked ? '✓' : '☐'} 수면 동의서</button>
+        <button class="prep-chip ${sd.guardianChecked ? 'done' : ''}" data-action="toggle-sedation-check" data-card-id="${esc(card.id)}" data-key="guardianChecked" ${offline || !canOperateSedation ? 'disabled' : ''}>${sd.guardianChecked ? '✓' : '☐'} 보호자·귀가 확인</button>
+        ${
+          caps.isDoctor && !sd.dischargeApprovedBy
+            ? `<button class="btn btn-xs btn-primary" data-action="approve-sedation-discharge" data-card-id="${esc(card.id)}" ${offline || !safe.canApproveDischarge ? 'disabled' : ''} title="${safe.canApproveDischarge ? '후관리·필수체크·회복시간 충족 — 퇴실 승인 가능' : '후관리 단계 진입 + 3개 안전 체크 + 회복 30분 충족 후 승인 가능'}">의료진 퇴실 승인</button>`
+            : ''
+        }
+      </div>
     </div>
   `;
 }
@@ -1278,6 +1480,35 @@ function renderPrepControls(state, card, caps, prepInfo) {
 function renderProcItem(state, card, proc, idx, stage, busyDoctorIds, caps) {
   const loc = getCardLocation(card);
   const offline = isOfflineLocked(state);
+
+  // 부분 취소(환불 요청) · 당일 이월(다음 방문) 표시 — 단순 오입력 삭제와 분리!
+  if (!proc.deleted && (proc.disposition === 'deferred' || proc.disposition === 'partial_cancel')) {
+    const isCancel = proc.disposition === 'partial_cancel';
+    return `
+      <div class="proc-item proc-disposition ${isCancel ? 'disp-cancel' : 'disp-defer'}">
+        <div class="proc-row">
+          <div>
+            <span class="badge ${isCancel ? 'badge-rose' : 'badge-amber'}">${isCancel ? '부분 취소 · 환불요청' : '당일 이월 · 다음 방문'}</span>
+            <span class="proc-name">${esc(proc.name)}</span>
+            <span class="proc-sub">(${esc(proc.optionLabel)})</span>
+            ${proc.dispositionReason ? `<div class="proc-sub">사유: ${esc(proc.dispositionReason)} · ${esc(proc.dispositionBy || '')} (${esc(proc.dispositionAt || '')})</div>` : ''}
+          </div>
+          <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
+            ${
+              caps.canOperateAftercare
+                ? `<button class="prep-chip ${proc.deskSettled ? 'done' : ''}" data-action="toggle-disposition-settled" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''}>${proc.deskSettled ? '✓ 데스크 정산확인' : '☐ 데스크 확인'}</button>`
+                : `<span class="badge ${proc.deskSettled ? 'badge-green' : 'badge-slate'}">${proc.deskSettled ? '정산확인됨' : '데스크 확인대기'}</span>`
+            }
+            ${
+              card.stage !== 'completed' && (caps.canDeleteProcInPrep || caps.isDoctor)
+                ? `<button class="btn btn-xs" data-action="revert-proc-disposition" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''}>↩ 원복</button>`
+                : ''
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
 
   // 2단계 삭제 보호: 1차 클릭으로 취소선 삭제된 시술은 삭제 권한 보유자만 복구 또는 2차 영구삭제 가능
   if (proc.deleted) {
@@ -1320,31 +1551,33 @@ function renderProcItem(state, card, proc, idx, stage, busyDoctorIds, caps) {
   const showPrepBundleChk = stage === 'prep' && isFocused && caps.canOperatePrep && proc.needsDoctor && readyDocProcs.length >= 2;
   const waitingProcs = activeProcs(card).filter((p) => p.status === 'waiting');
   const showWaitBundleChk = stage === 'waiting' && isFocused && canSeeStartControls && waitingProcs.length >= 2;
+  // 현재 탭과 상태가 다를 때만 상태 태그 표시 (시술대기 탭에서 모든 줄에 [시술대기] 반복 제거!)
+  const showStatusPill = !isFocused && stage !== 'completed' && stage !== 'aftercare' && stage !== 'desk' && stage !== 'reception';
 
   return `
-    <div class="proc-item ${isFocused ? 'focused' : ''} ${proc.status === 'completed' ? 'done' : ''} ${proc.holdReason ? 'hold-flagged' : ''} ${canDrag ? 'draggable-proc' : ''}"
+    <div class="proc-row-v2 ${isFocused ? 'is-focus' : ''} ${proc.status === 'completed' ? 'is-done' : ''} ${proc.holdReason ? 'is-hold' : ''} ${canDrag ? 'draggable-proc' : ''}"
       ${canDrag ? `draggable="true" data-drag-scope="card" data-card-id="${esc(card.id)}" data-drag-idx="${idx}"` : ''}>
       <div class="proc-row">
-        <div style="display:flex;align-items:flex-start;gap:5px;">
-          ${showPrepBundleChk ? `<input type="checkbox" class="prep-call-chk" data-card-id="${esc(card.id)}" value="${esc(proc.uid)}" checked style="margin-top:2px;width:15px;height:15px;" title="함께 원장님 콜할 시술 선택" />` : ''}
-          ${showWaitBundleChk ? `<input type="checkbox" class="wait-start-chk" data-card-id="${esc(card.id)}" value="${esc(proc.uid)}" checked style="margin-top:2px;width:15px;height:15px;" title="함께 시작할 시술 선택 (체크 해제 시 나머지 시술은 대기에 유지)" />` : ''}
+        <div style="display:flex;align-items:flex-start;gap:5px;min-width:0;">
+          ${showPrepBundleChk ? `<input type="checkbox" class="prep-call-chk" data-card-id="${esc(card.id)}" value="${esc(proc.uid)}" checked style="margin-top:2px;width:14px;height:14px;flex-shrink:0;" title="함께 원장님 콜할 시술 선택" />` : ''}
+          ${showWaitBundleChk ? `<input type="checkbox" class="wait-start-chk" data-card-id="${esc(card.id)}" value="${esc(proc.uid)}" checked style="margin-top:2px;width:14px;height:14px;flex-shrink:0;" title="함께 시작할 시술 선택" />` : ''}
           ${canDrag ? `<span class="drag-handle" title="드래그해 시술 순서 변경">⋮⋮</span>` : ''}
-          <div>
-            <span class="badge ${statusBadgeCls}">${PROC_STATUS_LABELS[proc.status]}</span>
-            <span class="badge ${proc.part === '간호' ? 'badge-nurse' : proc.part === '관리' ? 'badge-esthetic' : 'badge-amber'}">${proc.part}</span>
-            <span class="proc-name">${esc(proc.name)}</span>
-            <span class="proc-sub">(${esc(proc.optionLabel)} · ${esc(proc.targetZone || '-')})</span>
-            ${proc.sleep ? '<span class="badge badge-rose">수면</span>' : ''}
-            ${procDoc ? `<span class="proc-sub">· ${esc(procDoc.name)}</span>` : ''}
-            ${proc.holdReason ? `<div style="margin-top:3px;"><span class="badge badge-rose">⚠ 보류 복귀: ${esc(proc.holdReason)}</span></div>` : ''}
-            ${proc.memo ? `<div class="proc-sub">메모: ${esc(proc.memo)}</div>` : ''}
+          <div style="min-width:0;">
+            <span class="proc-name-v2">${esc(proc.name)}</span>
+            <span class="proc-opt-v2">${esc(proc.optionLabel)}</span>
+            ${showStatusPill ? `<span class="badge ${statusBadgeCls}" style="font-size:10px;padding:1px 5px;">${PROC_STATUS_LABELS[proc.status]}</span>` : ''}
+            ${proc.sleep ? '<span class="badge badge-rose" style="font-size:10px;padding:1px 5px;">수면</span>' : ''}
+            ${procDoc && stage === 'in_progress' ? `<span class="proc-opt-v2">· ${esc(procDoc.name)}</span>` : ''}
+            ${proc.holdReason ? `<div style="margin-top:2px;"><span class="badge badge-rose">보류: ${esc(proc.holdReason)}</span></div>` : ''}
+            ${proc.memo ? `<div class="proc-sub" style="margin-top:1px;">${esc(proc.memo)}</div>` : ''}
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-          <span class="num" style="font-size:11px;color:var(--ink-muted);">${proc.needsCheck || proc.noPoints ? '미정' : `${proc.points}P`}</span>
-          ${proc.status === 'completed' && !proc.needsDoctor && (caps.canOperatePrep || caps.canRevertCompletedProc) && stage !== 'completed' ? `<button class="btn btn-xs" data-action="revert-solo-proc" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''} title="관리 단독 완료 취소">↩ 취소</button>` : ''}
-          ${stage === 'waiting' && isFocused && canSeeStartControls ? `<button class="btn btn-xs btn-ghost" data-action="return-proc-prep" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" title="준비중으로 되돌리기">↩</button>` : ''}
-          ${canDel ? `<button class="btn btn-xs btn-ghost" data-action="delete-card-proc" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" title="1차 취소선 삭제 (복구 가능)">✕</button>` : ''}
+        <div style="display:flex;align-items:center;gap:3px;flex-shrink:0;">
+          ${(caps.isDoctor || caps.isAdmin) && stage !== 'waiting' ? `<span class="num" style="font-size:11px;color:var(--ink-muted);">${proc.needsCheck || proc.noPoints ? '미정' : `${proc.points}P`}</span>` : ''}
+          ${proc.status !== 'completed' && proc.status !== 'in_progress' && stage !== 'completed' && stage !== 'cancelled' && (caps.canDeleteProcInPrep || caps.isDoctor) ? `<button class="btn-icon-quiet" data-action="open-proc-disposition-modal" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''} title="당일 이월 또는 부분 취소">이월</button>` : ''}
+          ${proc.status === 'completed' && !proc.needsDoctor && (caps.canOperatePrep || caps.canRevertCompletedProc) && stage !== 'completed' ? `<button class="btn-icon-quiet" data-action="revert-solo-proc" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" ${offline ? 'disabled' : ''} title="관리 단독 완료 취소">↩</button>` : ''}
+          ${stage === 'waiting' && isFocused && canSeeStartControls ? `<button class="btn-icon-quiet" data-action="return-proc-prep" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" title="준비중으로 되돌리기">↩</button>` : ''}
+          ${canDel ? `<button class="btn-icon-quiet" data-action="delete-card-proc" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}" title="오입력 삭제 (복구 가능)">✕</button>` : ''}
         </div>
       </div>
 
@@ -1417,53 +1650,59 @@ function renderStageBatchControls(state, card, stage, busyDoctorIds, caps) {
     const waitingProcs = activeProcs(card).filter((p) => p.status === 'waiting');
     if (waitingProcs.length === 0) return '';
 
-    const chosenDocId = waitingProcs.find((p) => p.doctorId)?.doctorId || card.designatedDoctorId || '';
+    // 3자 합의 1클릭 시작 UX:
+    // - 원장 로그인: 기본은 항상 본인(state.currentDoctorId). 예외로 '변경 ▾'에서 타 원장을 직접 고른 경우에만 override 사용
+    // - 비원장 로그인(간호/관리 대리): 기본 선택 없음(지정 원장만 추천 표기), 반드시 원장 선택 후 확인 1회
+    const manualPickedId = waitingProcs.find((p) => p.doctorId)?.doctorId || '';
+    const chosenDocId = caps.isDoctor
+      ? manualPickedId || state.currentDoctorId || ''
+      : manualPickedId || '';
     const chosenDoc = getDoctorById(state.doctors, chosenDocId);
     const chosenBlocked = chosenDoc ? isDoctorBlockedForCall(chosenDoc) : false;
-    const isOtherDocStart =
-      caps.isDoctor &&
-      state.currentDoctorId &&
-      Boolean(chosenDocId) &&
-      chosenDocId !== state.currentDoctorId;
+    const isOtherDocOverride = Boolean(caps.isDoctor && state.currentDoctorId && chosenDocId && chosenDocId !== state.currentDoctorId);
+    const isOtherDesignatedMismatch = Boolean(caps.isDoctor && card.designatedDoctorId && chosenDocId && card.designatedDoctorId !== chosenDocId);
+    const needsWarnBtn = chosenBlocked || isOtherDocOverride || isOtherDesignatedMismatch || caps.canStartFinishProcProxy;
+
+    const primaryLabel = !chosenDocId
+      ? '원장 선택'
+      : chosenBlocked
+      ? `${esc(chosenDoc.name)} 복귀·시작`
+      : caps.canStartFinishProcProxy
+      ? `${esc(chosenDoc.name)} 대리 시작`
+      : isOtherDocOverride
+      ? `${esc(chosenDoc.name)}로 변경·시작`
+      : isOtherDesignatedMismatch
+      ? `${esc(chosenDoc.name)}로 시작 (지정 변경)`
+      : waitingProcs.length >= 2
+      ? `${esc(chosenDoc.name)}로 시작 (${waitingProcs.length}건)`
+      : `${esc(chosenDoc.name)}로 시작`;
 
     return `
-      <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border-light);">
-        <div style="font-size:11px;color:var(--ink-muted);display:flex;justify-content:space-between;align-items:center;">
-          <span>담당 원장 선택 (점심중 원장 지정·대기 가능)</span>
-          ${waitingProcs.length >= 2 ? `<span>체크된 시술 묶음 시작</span>` : ''}
-        </div>
-        <div class="chip-grid" style="margin-top:0;">
+      <div class="wait-action-bar">
+        <button class="btn btn-sm ${needsWarnBtn ? 'btn-amber' : 'btn-blue'} btn-flex"
+          data-action="start-proc-bundle" data-card-id="${esc(card.id)}" data-bundle-btn="start"
+          data-doc-id="${esc(chosenDocId)}" data-doc-name="${esc(chosenDoc?.name || '')}"
+          data-chosen-blocked="${chosenBlocked ? '1' : ''}" data-other-doc="${isOtherDocOverride || isOtherDesignatedMismatch ? '1' : ''}" data-proxy="${caps.canStartFinishProcProxy ? '1' : ''}"
+          ${!chosenDocId || offline ? 'disabled' : ''}>
+          ${primaryLabel}
+        </button>
+        <select class="select-compact wait-change-select" data-action="change-card-waiting-doc" data-card-id="${esc(card.id)}" aria-label="담당 원장 변경">
+          ${
+            caps.isDoctor
+              ? `<option value="" ${!manualPickedId || manualPickedId === state.currentDoctorId ? 'selected' : ''}>변경 ▾</option>`
+              : `<option value="" ${!chosenDocId ? 'selected' : ''}>원장 ▾</option>`
+          }
           ${state.doctors
             .map((d) => {
               const onLunch = isDoctorBlockedForCall(d);
               const busy = busyDoctorIds.has(d.id);
-              const selected = chosenDocId === d.id;
-              const tag = onLunch ? ' (점심중)' : busy ? ' (시술중)' : '';
-              return `<button class="chip ${selected ? 'active' : ''}" data-action="pick-card-waiting-doc" data-card-id="${esc(card.id)}" data-doc-id="${esc(d.id)}">${esc(d.name)}${tag}</button>`;
+              const tag = onLunch ? ' (점심)' : busy ? ' (시술중)' : card.designatedDoctorId === d.id ? ' (지정)' : d.id === state.currentDoctorId ? ' (본인)' : '';
+              const isSel = caps.isDoctor ? Boolean(manualPickedId && manualPickedId !== state.currentDoctorId && manualPickedId === d.id) : chosenDocId === d.id;
+              return `<option value="${esc(d.id)}" ${isSel ? 'selected' : ''}>${esc(d.name)}${tag}</option>`;
             })
             .join('')}
-        </div>
-        ${!chosenDocId ? `<div style="font-size:11px;color:#9A3412;background:#FFF7ED;padding:4px 7px;border-radius:5px;">담당 원장을 선택해야 시술을 시작할 수 있습니다.</div>` : ''}
-        ${chosenBlocked ? `<div style="font-size:11px;color:#92400E;background:#FEF3C7;padding:4px 7px;border-radius:5px;">${esc(chosenDoc.name)}님은 점심중입니다. 복귀 대기 상태로 두거나, 다른 원장을 선택해 바로 시작할 수 있습니다.</div>` : ''}
-        <div style="display:flex;gap:6px;width:100%;">
-          <button class="btn btn-sm" data-action="return-card-waiting-prep" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''}>되돌리기</button>
-          <button class="btn btn-sm ${chosenBlocked || isOtherDocStart || caps.canStartFinishProcProxy ? 'btn-amber' : 'btn-blue'} btn-flex"
-            data-action="start-proc-bundle" data-card-id="${esc(card.id)}" data-bundle-btn="start"
-            data-doc-name="${esc(chosenDoc?.name || '')}" data-chosen-blocked="${chosenBlocked ? '1' : ''}" data-other-doc="${isOtherDocStart ? '1' : ''}" data-proxy="${caps.canStartFinishProcProxy ? '1' : ''}"
-            ${!chosenDocId || offline ? 'disabled' : ''}>
-            ${
-              chosenBlocked
-                ? `${esc(chosenDoc.name)} 점심 복귀 후 시작`
-                : caps.canStartFinishProcProxy
-                ? `대리 시술 시작 (${esc(chosenDoc?.name || '')})`
-                : isOtherDocStart
-                ? `타 원장(${esc(chosenDoc?.name)}) 지정 · 대신 시작`
-                : waitingProcs.length >= 2
-                ? `선택 시술 묶음 시작 (${waitingProcs.length}건)`
-                : '시술 시작'
-            }
-          </button>
-        </div>
+        </select>
+        <button class="btn btn-sm" data-action="return-card-waiting-prep" data-card-id="${esc(card.id)}" ${offline ? 'disabled' : ''} title="준비중으로 되돌리기">↩</button>
       </div>
     `;
   }
@@ -1474,7 +1713,11 @@ function renderCardFooterActions(state, card, stage, caps) {
   if (stage === 'reception') {
     if (!caps.isCounselor && !caps.isCoord && !caps.isAdmin) return '';
     return `
-      <div class="card-actions">
+      <div class="card-actions" style="flex-wrap:wrap;align-items:center;">
+        <select class="select-compact" data-action="assign-consult-room" data-card-id="${esc(card.id)}" title="상담실 배정 (선택 즉시 도면·TV 상담중 반영)">
+          <option value="" ${!card.consultRoom ? 'selected' : ''}>로비 대기</option>
+          ${CONSULT_ROOMS.map((cr) => `<option value="${esc(cr.id)}" ${card.consultRoom === cr.id ? 'selected' : ''}>${esc(cr.name)} 배정</option>`).join('')}
+        </select>
         <button class="btn btn-sm" data-action="edit-card" data-card-id="${esc(card.id)}">내용 수정</button>
         <button class="btn btn-sm btn-primary btn-flex" data-action="finish-consult" data-card-id="${esc(card.id)}">상담·수납 완료 → 업무방</button>
       </div>
@@ -1484,13 +1727,18 @@ function renderCardFooterActions(state, card, stage, caps) {
     return `
       <div class="card-actions">
         ${caps.canRegisterEdit ? `<button class="btn btn-sm" data-action="edit-card" data-card-id="${esc(card.id)}">시술 수정</button>` : ''}
-        ${caps.canOperateDesk ? `<button class="btn btn-sm btn-orange btn-flex" data-action="confirm-cleansing" data-card-id="${esc(card.id)}">세안 확인 → 준비중</button>` : `<span style="font-size:11.5px;color:var(--ink-muted);align-self:center;">세안 확인은 코디/간호/관리팀에서 진행</span>`}
+        ${
+          caps.canOperateDesk
+            ? `<button class="btn btn-sm btn-orange btn-flex" data-action="confirm-cleansing" data-card-id="${esc(card.id)}">세안 확인 → 준비중</button>
+               ${state.settings.showCombinedCleanseAnestBtn && caps.canOperatePrep ? `<button class="btn btn-sm btn-primary" data-action="cleanse-and-anesthesia" data-card-id="${esc(card.id)}" data-min="${state.settings.defaultAnesthesiaMin}">세안+마취 ${state.settings.defaultAnesthesiaMin}분</button>` : ''}`
+            : `<span style="font-size:11.5px;color:var(--ink-muted);align-self:center;">세안 확인은 코디/간호/관리팀에서 진행</span>`
+        }
       </div>
     `;
   }
   if (stage === 'aftercare') {
     const c = card.aftercareChecks || { soothing: false, prescription: false, payment: false, smsSent: false };
-    const preKeys = [...new Set(card.procedures.map((p) => {
+    const preKeys = [...new Set(activeProcs(card).filter((p) => p.status === 'completed').map((p) => {
       const cat = state.catalog.find((x) => x.id === p.catalogId);
       const opt = cat?.options.find((o) => o.id === p.optionId);
       return opt?.precautionKey || cat?.precautionKey;
@@ -1504,6 +1752,12 @@ function renderCardFooterActions(state, card, stage, caps) {
     if (!c.soothing) missingChecks.push('진정·마무리');
     if (!c.payment || postPayBlocked) missingChecks.push(postPayBlocked ? '후수납 확인' : '수납 확인');
     if (!c.smsSent) missingChecks.push('주의사항 문자');
+    const unsettledDisps = getCardDispositions(card).filter((p) => !p.deskSettled);
+    if (unsettledDisps.length > 0) missingChecks.push('이월·환불 데스크 확인');
+    const sedSafe = getSedationSafetyStatus(card, state.simMinutes);
+    if (sedSafe.active && !sedSafe.dischargeComplete) {
+      sedSafe.missing.forEach((m) => missingChecks.push(`수면:${m}`));
+    }
     const checksIncomplete = missingChecks.length > 0;
 
     if (!caps.canOperateAftercare) {

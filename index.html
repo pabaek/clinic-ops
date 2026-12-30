@@ -7,7 +7,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" />
-  <link rel="stylesheet" href="./styles.css?v=2.5.0" />
+  <link rel="stylesheet" href="./styles.css?v=2.6.12" />
 </head>
 <body>
   <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
@@ -31,7 +31,7 @@
       <div class="brand-meta">
         <div class="brand-title">
           <span>클리닉 플로우</span>
-          <span class="version-pill" id="app-version">v2.5.0</span>
+          <span class="version-pill" id="app-version">v2.6.12</span>
         </div>
         <div class="brand-sub">시술 운영 · 병목 관제 <span class="sim-clock" id="sim-clock">13:30</span></div>
       </div>
@@ -54,6 +54,7 @@
         <button id="btn-time-plus5" class="btn btn-ghost btn-xs" title="전체 타이머를 5분 앞당깁니다">+5분</button>
         <button id="btn-trigger-expiry" class="btn btn-ghost btn-xs" title="마취 만료 알림 테스트">마취만료</button>
         <button id="btn-sim-offline" class="btn btn-ghost btn-xs" title="통신 단선 시 버튼 잠금 테스트">오프라인</button>
+        <button id="btn-open-alert-inbox" class="btn btn-ghost btn-xs bell-btn" title="최근 알림함 열기">🔔 <span id="alert-inbox-badge" class="bell-badge hidden num">0</span></button>
       </div>
 
       <div class="sound-bar" aria-label="단계별 알림음 선택">
@@ -103,6 +104,6 @@
     <div id="modal-dialog" class="modal-dialog"></div>
   </div>
 
-  <script type="module" src="./js/app.js?v=2.5.0"></script>
+  <script type="module" src="./js/app.js?v=2.6.12"></script>
 </body>
 </html>

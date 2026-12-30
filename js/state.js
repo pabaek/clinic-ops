@@ -1,7 +1,10 @@
 import {
   BASE_SIM_MINUTES,
+  CONSULT_ROOMS,
   DEFAULT_SETTINGS,
+  HOLD_REASONS,
   INITIAL_COSMETICS,
+  INITIAL_DEVICES,
   INITIAL_DOCTORS,
   INITIAL_PROCEDURE_CATALOG,
   INITIAL_ROOMS,
@@ -14,10 +17,11 @@ import {
   createInitialManualsByRole,
   createInitialPersonalData,
   generateMonthDays,
-} from './data.js?v=2.5.0';
+} from './data.js?v=2.6.12';
 
-export const APP_VERSION = 'v2.5.0';
-const STORAGE_KEY = 'clinic-ops:state:v2_5';
+export const APP_VERSION = 'v2.6.12';
+export const STORAGE_KEY = 'clinic-ops:state:v2_6';
+const LEGACY_STORAGE_KEYS = ['clinic-ops:state:v2_5', 'clinic-ops:state:v2_4', 'clinic-ops:state:v2_3'];
 
 export const STAGE_LABELS = {
   reception: '접수·상담',
@@ -409,7 +413,16 @@ export function sortProceduresByFlow(procs) {
 }
 
 export function activeProcs(card) {
-  return (card?.procedures || []).filter((p) => !p.deleted);
+  return (card?.procedures || []).filter((p) => !p.deleted && p.disposition !== 'deferred' && p.disposition !== 'partial_cancel');
+}
+
+export function getCardDispositions(card) {
+  return (card?.procedures || []).filter((p) => !p.deleted && (p.disposition === 'deferred' || p.disposition === 'partial_cancel'));
+}
+
+export function isCardSedationVisible(card, settings) {
+  const hasSedationProc = (card?.procedures || []).some((p) => !p.deleted && p.sleep);
+  return Boolean(settings?.enableSedation || card?.sedation?.enabled || hasSedationProc);
 }
 
 // 처방전 때문에 실제 귀가가 막혀 있는 긴급 상태 판정 (후관리 진정·마무리 완료 이후)
@@ -481,7 +494,13 @@ export function syncCardStageAfterProcChange(card, simMinutes) {
     if (card.stage === 'aftercare' || card.stage === 'completed') {
       card.stage = 'active';
       card.timestamps.aftercareStartMin = null;
+      card.timestamps.aftercareAutoStarted = false;
       card.timestamps.completedMin = null;
+      card.aftercareChecks = { soothing: false, prescription: false, payment: false, smsSent: false };
+      if (card.sedation?.dischargeApprovedBy) {
+        card.sedation.dischargeApprovedBy = '';
+        card.sedation.dischargeApprovedAt = '';
+      }
     }
     return;
   }
@@ -493,6 +512,29 @@ export function syncCardStageAfterProcChange(card, simMinutes) {
       card.timestamps.aftercareStartMin = null;
     }
   }
+}
+
+// 수면마취 퇴실 안전 조건 통합 판정 (승인 버튼 · 귀가 완료 잠금 양쪽 공통 사용)
+export function getSedationSafetyStatus(card, simMinutes) {
+  const active = activeProcs(card).some((p) => p.sleep) || Boolean(card?.sedation?.enabled);
+  if (!active) {
+    return { active: false, checksComplete: true, recoveryReady: true, canApproveDischarge: true, dischargeComplete: true, missing: [] };
+  }
+  const sd = card.sedation || {};
+  const recMin = Number(sd.recoveryMin) || 30;
+  const elapsed = sd.recoveryStartMin != null ? Math.max(0, simMinutes - sd.recoveryStartMin) : null;
+  const missing = [];
+  if (!sd.fastingChecked) missing.push('금식 확인');
+  if (!sd.consentChecked) missing.push('수면 동의서');
+  if (!sd.guardianChecked) missing.push('보호자·귀가 확인');
+  const checksComplete = missing.length === 0;
+  const recoveryReady = elapsed != null && elapsed >= recMin;
+  if (elapsed == null) missing.push('회복실 타이머 시작');
+  else if (!recoveryReady) missing.push(`회복실 ${recMin - elapsed}분 남음`);
+  const canApproveDischarge = card.stage === 'aftercare' && checksComplete && recoveryReady;
+  const dischargeComplete = canApproveDischarge && Boolean(sd.dischargeApprovedBy);
+  if (!sd.dischargeApprovedBy) missing.push('수면 의료진 퇴실 승인');
+  return { active: true, checksComplete, recoveryReady, elapsed, recMin, canApproveDischarge, dischargeComplete, missing };
 }
 
 // 마취 진행/만료 + 콜 이후 경과시간(sinceEndMin) 지속 추적 + 부위 + 주사 마취
@@ -797,6 +839,87 @@ export function getZoneFlowAndLoad(state) {
   return { zoneStats, flowPairs: Object.values(pairMap), pairMap, cardNextZone };
 }
 
+// 원내 프론트 구역(라운지 대기 · 로비 데스크 · 상담실 1~5) 실시간 집계 — 원내 모든 고객 누락 없이 위치 파악
+export function getFrontAreaStatus(state) {
+  const targetConsult = Number(state.settings?.targetConsultMin) || 15;
+  const inClinicCards = state.cards.filter((c) => c.stage !== 'completed' && c.stage !== 'cancelled');
+  const consultByRoom = new Map();
+  const lobbyConsultWait = [];
+  const lobbyPrepWait = [];
+  const deskCheckoutWait = [];
+
+  for (const c of inClinicCards) {
+    if (c.stage === 'reception') {
+      if (c.consultRoom) {
+        const start = c.timestamps?.consultStartMin ?? c.timestamps?.arrivedMin ?? state.simMinutes;
+        const elapsedMin = Math.max(0, state.simMinutes - start);
+        consultByRoom.set(c.consultRoom, {
+          card: c,
+          counselorName: c.counselorName || '상담실장',
+          elapsedMin,
+          isOverTarget: elapsedMin > targetConsult,
+        });
+      } else {
+        const arrived = c.timestamps?.arrivedMin ?? c.timestamps?.registeredMin ?? state.simMinutes;
+        lobbyConsultWait.push({ card: c, waitMin: Math.max(0, state.simMinutes - arrived) });
+      }
+      continue;
+    }
+
+    if (c.stage === 'desk') {
+      const ref = c.timestamps?.registeredMin ?? c.timestamps?.arrivedMin ?? state.simMinutes;
+      lobbyPrepWait.push({ card: c, waitMin: Math.max(0, state.simMinutes - ref), label: '세안·준비 대기' });
+      continue;
+    }
+
+    if (c.stage === 'active' && !getCardLocation(c)) {
+      const ref = c.timestamps?.prepStartMin ?? c.timestamps?.registeredMin ?? state.simMinutes;
+      lobbyPrepWait.push({ card: c, waitMin: Math.max(0, state.simMinutes - ref), label: '배정 대기' });
+      continue;
+    }
+
+    if (c.stage === 'aftercare') {
+      const needsDesk =
+        !getCardLocation(c) ||
+        c.prescriptionStatus === 'needed' ||
+        c.prescriptionStatus === 'entered' ||
+        c.postPayPending;
+      if (needsDesk) {
+        deskCheckoutWait.push({
+          card: c,
+          reason:
+            c.prescriptionStatus === 'needed'
+              ? '처방 미입력'
+              : c.prescriptionStatus === 'entered'
+              ? '처방전 전달'
+              : c.postPayPending
+              ? '후수납 대기'
+              : '귀가 대기',
+        });
+      }
+    }
+  }
+
+  const consultTotal = CONSULT_ROOMS.length;
+  const consultOccupied = consultByRoom.size;
+  const consultPct = consultTotal ? Math.round((consultOccupied / consultTotal) * 100) : 0;
+  const unassignedAftercare = deskCheckoutWait.filter((x) => !getCardLocation(x.card));
+  const lobbyTotalCount = lobbyConsultWait.length + lobbyPrepWait.length + unassignedAftercare.length;
+
+  return {
+    totalInClinic: inClinicCards.length,
+    consultRooms: CONSULT_ROOMS,
+    consultByRoom,
+    consultOccupied,
+    consultTotal,
+    consultPct,
+    lobbyConsultWait,
+    lobbyPrepWait,
+    deskCheckoutWait,
+    lobbyTotalCount,
+  };
+}
+
 export function getTwoAxisBottlenecks(state) {
   const s = state.settings;
   const valid = state.cards.filter((c) => c.stage !== 'cancelled');
@@ -913,7 +1036,7 @@ export function resolveProcedure(proc, optionId, catalog, catalogId = proc.catal
   return true;
 }
 
-export function parseVegasClipboardText(rawText, catalog = INITIAL_PROCEDURE_CATALOG) {
+export function parseVegasClipboardText(rawText, catalog = INITIAL_PROCEDURE_CATALOG, { enableSedation = false } = {}) {
   const result = { chartNo: '', name: '', outTime: '', requestNote: '', procedures: [] };
   if (!rawText) return result;
 
@@ -977,7 +1100,7 @@ export function parseVegasClipboardText(rawText, catalog = INITIAL_PROCEDURE_CAT
         needsCheck: !opt,
         sourceLine: t.slice(0, 60),
         needsDoctor: cat.needsDoctor,
-        sleep: /수면/i.test(t),
+        sleep: Boolean(enableSedation && /수면/i.test(t)),
         memo: '',
         status: 'unprepared',
         doctorId: '',
@@ -1007,7 +1130,7 @@ export function parseVegasClipboardText(rawText, catalog = INITIAL_PROCEDURE_CAT
         needsCheck: true,
         sourceLine: t.slice(0, 60),
         needsDoctor: true,
-        sleep: /수면/i.test(t),
+        sleep: Boolean(enableSedation && /수면/i.test(t)),
         memo: '',
         status: 'unprepared',
         doctorId: '',
@@ -1078,10 +1201,19 @@ export function buildDailyRawSnapshot(state, dateStr = null) {
       };
     });
 
-  const dayOts = (state.otRecords || []).filter((o) => o.date === date);
+  const dayOts = (state.otRecords || []).filter((o) => o.date === date && o.status !== 'rejected');
   const dayLates = (state.latenessRecords || []).filter((l) => l.date === date);
   const doctorOtMin = dayOts.filter((o) => o.staffRole === '원장').reduce((a, b) => a + (Number(b.minutes) || 0), 0);
   const staffOtMin = dayOts.filter((o) => o.staffRole !== '원장').reduce((a, b) => a + (Number(b.minutes) || 0), 0);
+
+  let deferredCount = 0;
+  let partialCancelCount = 0;
+  for (const c of state.cards.filter((x) => x.stage !== 'cancelled')) {
+    for (const p of getCardDispositions(c)) {
+      if (p.disposition === 'deferred') deferredCount += 1;
+      if (p.disposition === 'partial_cancel') partialCancelCount += 1;
+    }
+  }
 
   return {
     date,
@@ -1090,6 +1222,11 @@ export function buildDailyRawSnapshot(state, dateStr = null) {
     doctorOtMin,
     staffOtMin,
     latenessCount: dayLates.length,
+    deferredCount,
+    partialCancelCount,
+    hourlyDelays: getHourlyStageDelays(state),
+    holdReasons: getHoldReasonStats(state),
+    durationStats: getActualDurationStats(state),
     visits,
     otRecords: structuredClone(dayOts),
     latenessRecords: structuredClone(dayLates),
@@ -1158,6 +1295,372 @@ export function getArchiveStorageKb(state) {
   }
 }
 
+// 실물 기기(장비) 실시간 점유 · 2단 대기 큐 (상담·확정 완료 고객 기준: 업무방~시술대기)
+export function getDeviceQueueStats(state) {
+  const devices = state.devices || INITIAL_DEVICES;
+  const confirmedCards = state.cards.filter((c) => c.stage === 'desk' || c.stage === 'active');
+  const trackedCatIds = new Set(devices.flatMap((d) => d.catalogIds || []));
+
+  // 카드별 진행중 복합(묶음) 시술 기기 상태 해석:
+  // - deviceState === 'released' → 이미 반납 완료(가용)
+  // - 명시적 'active'가 있으면 해당 항목만 사용 중, 나머지 미반납은 'staged'(투입 예정)
+  // - 명시적 'active'가 없으면 flowOrder 1순위 1건만 자동 사용 중, 후속은 'staged'(투입 예정)
+  const procDeviceRole = new Map(); // uid -> 'active' | 'staged' | 'released'
+  for (const c of confirmedCards) {
+    const inProgDevProcs = activeProcs(c)
+      .filter((p) => p.status === 'in_progress' && trackedCatIds.has(p.catalogId))
+      .sort((a, b) => (a.flowOrder ?? 30) - (b.flowOrder ?? 30));
+    if (!inProgDevProcs.length) continue;
+    const unReleased = [];
+    for (const p of inProgDevProcs) {
+      if (p.deviceState === 'released') {
+        procDeviceRole.set(p.uid, 'released');
+      } else {
+        unReleased.push(p);
+      }
+    }
+    const explicitActives = unReleased.filter((p) => p.deviceState === 'active');
+    if (explicitActives.length > 0) {
+      for (const p of unReleased) {
+        procDeviceRole.set(p.uid, p.deviceState === 'active' ? 'active' : 'staged');
+      }
+    } else if (unReleased.length > 0) {
+      unReleased.forEach((p, idx) => {
+        procDeviceRole.set(p.uid, idx === 0 ? 'active' : 'staged');
+      });
+    }
+  }
+
+  return devices
+    .map((dev) => {
+      const catSet = new Set(dev.catalogIds || []);
+      const inUseList = [];
+      const stagedList = [];
+      const readyQueue = [];
+      const prepQueue = [];
+
+      for (const c of confirmedCards) {
+        const procs = activeProcs(c).filter((p) => p.status !== 'completed' && catSet.has(p.catalogId));
+        if (!procs.length) continue;
+        for (const p of procs) {
+          const estMin = Number(p.expectedMin) || 15;
+          if (p.status === 'in_progress') {
+            const role = procDeviceRole.get(p.uid) || 'active';
+            if (role === 'released') continue; // 간호팀 반납 완료 → 이미 사용 가능!
+            const elapsed = p.startMin != null ? Math.max(0, state.simMinutes - p.startMin) : 0;
+            const remainMin = estMin - elapsed;
+            const entry = {
+              cardId: c.id,
+              uid: p.uid,
+              chartNo: c.chartNo,
+              name: c.name,
+              room: getCardLocation(c) || dev.homeLocation || dev.roomId || '위치 미정',
+              doctorName: getDoctorById(state.doctors, p.doctorId)?.name || '담당 미정',
+              procName: `${p.name}(${p.optionLabel})`,
+              estMin,
+              remainMin: Math.max(0, remainMin),
+              overtimeMin: remainMin < 0 ? Math.abs(remainMin) : 0,
+            };
+            if (role === 'staged') {
+              stagedList.push(entry);
+            } else {
+              inUseList.push(entry);
+            }
+          } else if (p.status === 'waiting') {
+            readyQueue.push({ cardId: c.id, uid: p.uid, chartNo: c.chartNo, name: c.name, room: getCardLocation(c) || '', procName: p.name, estMin });
+          } else {
+            // 확정된 업무방(desk) · 준비중(prep/anesthesia)
+            prepQueue.push({ cardId: c.id, uid: p.uid, chartNo: c.chartNo, name: c.name, room: getCardLocation(c) || '', procName: p.name, estMin });
+          }
+        }
+      }
+
+      const stagedMin = stagedList.reduce((s, x) => s + x.estMin, 0);
+      const readyMin = readyQueue.reduce((s, x) => s + x.estMin, 0);
+      const prepMin = prepQueue.reduce((s, x) => s + x.estMin, 0);
+      const readyPatientCount = new Set(readyQueue.map((x) => x.cardId)).size;
+      const prepPatientCount = new Set(prepQueue.map((x) => x.cardId)).size;
+      const totalWaitingPatients = new Set([
+        ...stagedList.map((x) => x.cardId),
+        ...readyQueue.map((x) => x.cardId),
+        ...prepQueue.map((x) => x.cardId),
+      ]).size;
+
+      // 현재 위치 추론:
+      // - 사용 중이면 현재 시술 방
+      // - 유휴 상태면 이동식 반납 정책 적용: return_home → 기본 거치 위치(homeLocation), stay_last → 마지막 사용 방(roomId)
+      const homeLoc = dev.homeLocation || dev.roomId || '';
+      const returnPol = dev.returnPolicy || 'return_home';
+      const liveRoom =
+        dev.mobility === 'mobile'
+          ? inUseList[0]?.room || (returnPol === 'stay_last' ? dev.roomId || homeLoc : homeLoc)
+          : homeLoc;
+
+      return {
+        device: dev,
+        homeLocation: homeLoc,
+        returnPolicy: returnPol,
+        liveRoom,
+        inUse: inUseList[0] || null,
+        inUseList,
+        inUseCount: inUseList.length,
+        staged: stagedList[0] || null,
+        stagedList,
+        hasConflict: inUseList.length > 1,
+        readyQueue,
+        readyPatientCount,
+        readyProcCount: readyQueue.length,
+        readyMin,
+        prepQueue,
+        prepPatientCount,
+        prepProcCount: prepQueue.length,
+        prepMin,
+        totalWaitingPatients,
+        totalWorkloadMin: stagedMin + readyMin + prepMin,
+      };
+    })
+    .sort((a, b) => (b.inUse ? 1 : 0) - (a.inUse ? 1 : 0) || (b.staged ? 1 : 0) - (a.staged ? 1 : 0) || b.totalWorkloadMin - a.totalWorkloadMin);
+}
+
+// 시간대별(1시간 단위) 구간 지연 분포 (시간 경계 분할 · 묶음 콜 중복 대기 합산 방지)
+export function getHourlyStageDelays(state) {
+  const buckets = new Map();
+  const ensureHour = (h) => {
+    if (!buckets.has(h)) {
+      buckets.set(h, { hour: h, consultWaitMin: 0, prepWaitMin: 0, callWaitMin: 0, handoverWaitMin: 0, count: 0 });
+    }
+    return buckets.get(h);
+  };
+  const addInterval = (startMin, endMin, field) => {
+    if (startMin == null || endMin == null || endMin <= startMin) return;
+    let cur = Math.floor(startMin);
+    const end = Math.floor(endMin);
+    const seenHours = new Set();
+    while (cur < end) {
+      const h = Math.floor(cur / 60) % 24;
+      const nextBoundary = (Math.floor(cur / 60) + 1) * 60;
+      const seg = Math.min(end, nextBoundary) - cur;
+      const b = ensureHour(h);
+      b[field] += seg;
+      if (!seenHours.has(h)) { b.count += 1; seenHours.add(h); }
+      cur += seg;
+    }
+  };
+
+  for (const c of state.cards.filter((x) => x.stage !== 'cancelled')) {
+    const t = c.timestamps || {};
+    if (t.arrivedMin != null && t.consultStartMin != null) {
+      addInterval(t.arrivedMin, t.consultStartMin, 'consultWaitMin');
+    }
+    if (t.registeredMin != null && (t.cleansedMin ?? t.prepStartMin) != null) {
+      addInterval(t.registeredMin, t.cleansedMin ?? t.prepStartMin, 'prepWaitMin');
+    }
+    // 같은 묶음 콜(bundleCallId 또는 동일 calledMin)은 1개 대표 구간(최장 대기)으로 합산해 중복 왜곡 방지
+    const callSpans = new Map();
+    for (const p of activeProcs(c)) {
+      if (p.calledMin != null) {
+        const end = p.startMin ?? (p.status === 'waiting' ? state.simMinutes : null);
+        if (end != null && end > p.calledMin) {
+          const gKey = p.bundleCallId ? `b:${p.bundleCallId}` : `t:${p.calledMin}`;
+          const prev = callSpans.get(gKey);
+          if (!prev) callSpans.set(gKey, { start: p.calledMin, end });
+          else {
+            prev.start = Math.min(prev.start, p.calledMin);
+            prev.end = Math.max(prev.end, end);
+          }
+        }
+      }
+    }
+    for (const span of callSpans.values()) {
+      addInterval(span.start, span.end, 'callWaitMin');
+    }
+    const pEnd = t.allProcEndMin ?? t.procEndMin;
+    if (pEnd != null) {
+      const acStart = t.aftercareStartMin ?? (c.stage === 'aftercare' ? state.simMinutes : null);
+      if (acStart != null) addInterval(pEnd, acStart, 'handoverWaitMin');
+    }
+  }
+
+  return Array.from(buckets.values())
+    .map((b) => ({ ...b, totalMin: b.consultWaitMin + b.prepWaitMin + b.callWaitMin + b.handoverWaitMin }))
+    .sort((a, b) => a.hour - b.hour);
+}
+
+// 보류 사유 집계 순위 (대표원장 전용 — holdHistory 정본 + 초기 시드 p.holdReason 중복 방지)
+export function getHoldReasonStats(state) {
+  const map = new Map();
+  for (const c of state.cards) {
+    const hist = Array.isArray(c.holdHistory) ? c.holdHistory : [];
+    for (const h of hist) {
+      const key = String(h.reason || '').trim();
+      if (key) map.set(key, (map.get(key) || 0) + 1);
+    }
+    for (const p of c.procedures || []) {
+      if (p.holdReason) {
+        const key = p.holdReason.trim();
+        const alreadyLogged = hist.some((h) => h.uid === p.uid && String(h.reason || '').trim() === key);
+        if (!alreadyLogged) {
+          map.set(key, (map.get(key) || 0) + 1);
+        }
+      }
+    }
+  }
+  return Array.from(map.entries())
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count);
+}
+
+// 시술별 · 원장별 실제 소요시간 역산 (중앙값 · P90 · 표본 수 · 묶음 시술 제외 · 대표원장 전용)
+export function getActualDurationStats(state) {
+  const calcPercentile = (arr, pct) => {
+    if (!arr.length) return 0;
+    const sorted = [...arr].sort((a, b) => a - b);
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1));
+    return sorted[idx];
+  };
+  const calcMedian = (arr) => {
+    if (!arr.length) return 0;
+    const sorted = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : Math.round(((sorted[mid - 1] + sorted[mid]) / 2) * 10) / 10;
+  };
+
+  const byProc = new Map();
+  const byDoc = new Map();
+
+  for (const c of state.cards.filter((x) => x.stage !== 'cancelled')) {
+    const allActive = activeProcs(c);
+    // 완료 여부와 무관하게 전체 활성 시술 기준으로 동시 시작 묶음 여부를 판정 (묶음 중 1건만 먼저 완료해도 누출 방지)
+    const startCounts = new Map();
+    const bundleCounts = new Map();
+    for (const p of allActive) {
+      if (p.startMin != null && p.doctorId) {
+        const k = `${p.doctorId}|${p.startMin}`;
+        startCounts.set(k, (startCounts.get(k) || 0) + 1);
+      }
+      if (p.bundleStartId) {
+        bundleCounts.set(p.bundleStartId, (bundleCounts.get(p.bundleStartId) || 0) + 1);
+      }
+    }
+
+    const done = allActive.filter((p) => p.status === 'completed' && p.startMin != null && p.endMin != null && p.endMin > p.startMin);
+    for (const p of done) {
+      if (p.bundleStartId && (bundleCounts.get(p.bundleStartId) || 0) > 1) continue;
+      if ((startCounts.get(`${p.doctorId}|${p.startMin}`) || 0) > 1) continue;
+      const dur = p.endMin - p.startMin;
+      const pKey = `${p.name} (${p.optionLabel})`;
+      if (!byProc.has(pKey)) byProc.set(pKey, { label: pKey, expectedMin: Number(p.expectedMin) || 0, vals: [] });
+      byProc.get(pKey).vals.push(dur);
+
+      if (p.doctorId) {
+        const dName = getDoctorById(state.doctors, p.doctorId)?.name || p.doctorId;
+        if (!byDoc.has(p.doctorId)) byDoc.set(p.doctorId, { doctorId: p.doctorId, doctorName: dName, vals: [] });
+        byDoc.get(p.doctorId).vals.push(dur);
+      }
+    }
+  }
+
+  return {
+    byProcedure: Array.from(byProc.values()).map((x) => ({
+      label: x.label,
+      expectedMin: x.expectedMin,
+      medianMin: calcMedian(x.vals),
+      p90Min: calcPercentile(x.vals, 90),
+      sampleCount: x.vals.length,
+    })),
+    byDoctor: Array.from(byDoc.values()).map((x) => ({
+      doctorId: x.doctorId,
+      doctorName: x.doctorName,
+      medianMin: calcMedian(x.vals),
+      p90Min: calcPercentile(x.vals, 90),
+      sampleCount: x.vals.length,
+    })),
+  };
+}
+
+// 경영 대시보드(Google Sheets / clinic-api) 일일 마감 단방향 적재용 비식별 요약 생성기
+// 환자 실명 · 차트번호 · 차팅 메모 · 자유입력 보류 텍스트 절대 미포함!
+// 과거 날짜 선택 시 해당 날짜의 아카이브 스냅샷에서만 생성 (자료 없으면 null 반환)
+export function buildDashboardDailySummary(state, dateStr = null) {
+  const liveDate = state.liveDate || '2026-12-29';
+  const date = dateStr || state.ui?.recordDate || liveDate;
+  const standardHoldLabels = new Set(HOLD_REASONS.filter((r) => r.id !== 'custom').map((r) => r.label));
+
+  const sanitizeHoldReasons = (rawStats) => {
+    const bucket = new Map();
+    for (const item of rawStats) {
+      const label = standardHoldLabels.has(item.reason) ? item.reason : '기타(직접 입력)';
+      bucket.set(label, (bucket.get(label) || 0) + (Number(item.count) || 0));
+    }
+    return Array.from(bucket.entries())
+      .map(([reason, count]) => ({ reason, count }))
+      .sort((a, b) => b.count - a.count);
+  };
+
+  if (date !== liveDate) {
+    const arch = (state.dailyArchives || []).find((a) => a.date === date);
+    if (!arch) return null;
+    const visits = Array.isArray(arch.visits) ? arch.visits : [];
+    return {
+      schema: 'clinic-ops-daily-summary/v1',
+      source: 'archive',
+      idempotencyKey: `daily:${date}`,
+      date,
+      exportedAt: arch.savedAt || fmtMin(state.simMinutes),
+      dailyOpsSummary: {
+        date,
+        visitCount: Number(arch.visitCount) || visits.length,
+        completedCount: visits.filter((v) => v.stage === '완료').length,
+        doctorOtMin: Number(arch.doctorOtMin) || 0,
+        staffOtMin: Number(arch.staffOtMin) || 0,
+        latenessCount: Number(arch.latenessCount) || 0,
+        homecareWon: visits.reduce((a, v) => a + (Number(v.homecareWon) || 0), 0),
+        deferredCount: Number(arch.deferredCount) || 0,
+        partialCancelCount: Number(arch.partialCancelCount) || 0,
+      },
+      hourlyDelays: Array.isArray(arch.hourlyDelays) ? arch.hourlyDelays : [],
+      holdReasons: sanitizeHoldReasons(Array.isArray(arch.holdReasons) ? arch.holdReasons : []),
+      durationStats: arch.durationStats || { byProcedure: [], byDoctor: [] },
+    };
+  }
+
+  const validCards = state.cards.filter((c) => c.stage !== 'cancelled');
+  const dayOts = (state.otRecords || []).filter((o) => o.date === date && o.status !== 'rejected');
+  const dayLates = (state.latenessRecords || []).filter((l) => l.date === date);
+  const daySales = (state.cosmeticSales || []).filter((s) => !s.canceledAt && s.date === date);
+
+  let deferredCount = 0;
+  let partialCancelCount = 0;
+  for (const c of validCards) {
+    for (const p of getCardDispositions(c)) {
+      if (p.disposition === 'deferred') deferredCount += 1;
+      if (p.disposition === 'partial_cancel') partialCancelCount += 1;
+    }
+  }
+
+  return {
+    schema: 'clinic-ops-daily-summary/v1',
+    source: 'live',
+    idempotencyKey: `daily:${date}`,
+    date,
+    exportedAt: fmtMin(state.simMinutes),
+    dailyOpsSummary: {
+      date,
+      visitCount: validCards.length,
+      completedCount: validCards.filter((c) => c.stage === 'completed').length,
+      doctorOtMin: dayOts.filter((o) => o.staffRole === '원장').reduce((a, b) => a + (Number(b.minutes) || 0), 0),
+      staffOtMin: dayOts.filter((o) => o.staffRole !== '원장').reduce((a, b) => a + (Number(b.minutes) || 0), 0),
+      latenessCount: dayLates.length,
+      homecareWon: daySales.reduce((a, s) => a + (Number(s.price) || 0) * (Number(s.qty) || 1), 0),
+      deferredCount,
+      partialCancelCount,
+    },
+    hourlyDelays: getHourlyStageDelays(state),
+    holdReasons: sanitizeHoldReasons(getHoldReasonStats(state)),
+    durationStats: getActualDurationStats(state),
+  };
+}
+
 export function createFreshState() {
   const personal = createInitialPersonalData();
   const sampleArchive28 = {
@@ -1175,16 +1678,19 @@ export function createFreshState() {
     latenessRecords: [],
   };
   return {
+    floorplanSchema: 'arch-v3',
     page: 'ops',
     currentPersona: 'doc-1',
     currentRole: '원장',
     currentUserName: '원장 A',
     currentDoctorId: 'doc-1',
     isAdmin: false,
+    liveDate: '2026-12-29',
     simMinutes: BASE_SIM_MINUTES,
     lastSyncMin: BASE_SIM_MINUTES,
     settings: structuredClone(DEFAULT_SETTINGS),
     rooms: structuredClone(INITIAL_ROOMS),
+    devices: structuredClone(INITIAL_DEVICES),
     catalog: structuredClone(INITIAL_PROCEDURE_CATALOG),
     cosmetics: structuredClone(INITIAL_COSMETICS),
     doctors: structuredClone(INITIAL_DOCTORS),
@@ -1207,6 +1713,7 @@ export function createFreshState() {
       dismissed: true,
     },
     ui: {
+      nurseDeviceBarCollapsed: false,
       activeStage: 'waiting',
       boardViewMode: 'list',
       centerPanelMode: 'workpad',
@@ -1240,6 +1747,12 @@ export function createFreshState() {
       calSelFromDate: '',
       calSelTargetDates: [],
       completedSort: 'checkout_desc',
+      compactCards: false,
+      expandedCardIds: [],
+      workpadCardId: '',
+      deferredQueueExpanded: false,
+      todayDoneExpanded: false,
+      alertInboxUnread: 0,
       lastUndoReturn: null,
       pinLocked: false,
       simOffline: false,
@@ -1247,21 +1760,37 @@ export function createFreshState() {
       hideCompletedEsthetic: false,
     },
     alerts: [],
+    alertHistory: [],
   };
 }
 
 export function loadState() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    let raw = localStorage.getItem(STORAGE_KEY);
+    let migratedFrom = null;
+    if (!raw) {
+      for (const oldKey of LEGACY_STORAGE_KEYS) {
+        const legacyRaw = localStorage.getItem(oldKey);
+        if (legacyRaw) {
+          raw = legacyRaw;
+          migratedFrom = oldKey;
+          break;
+        }
+      }
+    }
     if (!raw) return createFreshState();
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.cards)) {
+      return createFreshState();
+    }
     const fresh = createFreshState();
-    return {
+    const merged = {
       ...fresh,
       ...parsed,
       settings: { ...fresh.settings, ...(parsed.settings || {}), sounds: { ...fresh.settings.sounds, ...(parsed.settings?.sounds || {}) } },
       ui: { ...fresh.ui, ...(parsed.ui || {}) },
       calendar: parsed.calendar?.days ? parsed.calendar : fresh.calendar,
+      devices: Array.isArray(parsed.devices) ? parsed.devices : fresh.devices,
       manualsByRole: parsed.manualsByRole ? parsed.manualsByRole : fresh.manualsByRole,
       cosmetics: Array.isArray(parsed.cosmetics) ? parsed.cosmetics : fresh.cosmetics,
       cosmeticSales: Array.isArray(parsed.cosmeticSales) ? parsed.cosmeticSales : fresh.cosmeticSales,
@@ -1270,7 +1799,32 @@ export function loadState() {
       dailyArchives: Array.isArray(parsed.dailyArchives) ? parsed.dailyArchives : fresh.dailyArchives,
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : fresh.auditLogs,
       consultRequests: Array.isArray(parsed.consultRequests) ? parsed.consultRequests : [],
+      alertHistory: Array.isArray(parsed.alertHistory) ? parsed.alertHistory : [],
     };
+    let schemaUpgraded = false;
+    if (parsed.floorplanSchema !== 'arch-v3') {
+      const legacyRoomMap = { 레4: '레3', 레5: '레3', 레6: '레2' };
+      merged.rooms = structuredClone(INITIAL_ROOMS);
+      if (parsed.floorplanSchema !== 'arch-v2') {
+        merged.devices = structuredClone(INITIAL_DEVICES);
+      }
+      merged.cards.forEach((c) => {
+        if (c.location && legacyRoomMap[c.location]) c.location = legacyRoomMap[c.location];
+      });
+      merged.floorplanSchema = 'arch-v3';
+      schemaUpgraded = true;
+    }
+    // 기존 저장 기기에 homeLocation / returnPolicy 기본값 보강
+    for (const dev of merged.devices || []) {
+      const seed = INITIAL_DEVICES.find((x) => x.id === dev.id);
+      if (!dev.homeLocation) dev.homeLocation = seed?.homeLocation || dev.roomId || '';
+      if (!dev.returnPolicy) dev.returnPolicy = seed?.returnPolicy || 'return_home';
+      if (!dev.shortName) dev.shortName = seed?.shortName || dev.name.split(' ')[0];
+    }
+    if (migratedFrom || schemaUpgraded) {
+      saveState(merged);
+    }
+    return merged;
   } catch {
     return createFreshState();
   }

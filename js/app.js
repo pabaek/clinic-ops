@@ -1,9 +1,11 @@
-import { HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.5.0';
+import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.6.12';
 import {
   APP_VERSION,
+  STORAGE_KEY,
   activeProcs,
   appendAuditLog,
   buildDailyRawSnapshot,
+  buildDashboardDailySummary,
   buildRawAnalyticsCsv,
   calcLunchEnd,
   countNeedsCheck,
@@ -12,6 +14,7 @@ import {
   fmtMin,
   fmtPrice,
   getAnesthesiaStatus,
+  getCardDispositions,
   getCardLocation,
   getCardStageBadge,
   getCardWaterfall,
@@ -19,6 +22,7 @@ import {
   getDoctorById,
   getRecommendedStaffCount,
   getRoleCaps,
+  getSedationSafetyStatus,
   hasInProgressProc,
   hasUnfinishedProcs,
   isDoctorBlockedForCall,
@@ -36,29 +40,39 @@ import {
   serializeManualsToText,
   sortProceduresByFlow,
   syncCardStageAfterProcChange,
-} from './state.js?v=2.5.0';
-import { renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.5.0';
-import { renderAnalyticsView } from './ui-analytics.js?v=2.5.0';
+} from './state.js?v=2.6.12';
+import { renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.6.12';
+import { renderAnalyticsView } from './ui-analytics.js?v=2.6.12';
 import {
   renderLeaveView,
   renderMyPageView,
   renderRecordsView,
   renderRoomsView,
+  renderTvBoardView,
   renderWaterfallModalHtml,
-} from './ui-pages.js?v=2.5.0';
+} from './ui-pages.js?v=2.6.12';
 
+const IS_TV_MODE = new URLSearchParams(window.location.search).get('tv') === '1';
 let state = loadState();
 let draft = createEmptyDraft();
 let addProcModalState = { cardId: '', tab: 'consult', query: '', selected: [] };
 let manualBulkState = { role: '', rawText: '', parsedItems: null, diff: null };
+let pendingAnim = {};
 
 const OFFLINE_GUARDED_ACTIONS = new Set([
   'submit-card',
   'finish-consult',
   'confirm-cleansing',
+  'cleanse-and-anesthesia',
   'delete-card-proc',
   'restore-deleted-proc',
   'purge-deleted-proc',
+  'submit-proc-disposition',
+  'revert-proc-disposition',
+  'toggle-disposition-settled',
+  'toggle-sedation-check',
+  'start-sedation-recovery',
+  'approve-sedation-discharge',
   'add-card-comment',
   'submit-add-spot-done',
   'submit-add-prep',
@@ -68,6 +82,7 @@ const OFFLINE_GUARDED_ACTIONS = new Set([
   'revert-solo-proc',
   'start-proc',
   'start-proc-bundle',
+  'undo-start-bundle',
   'confirm-subset-start',
   'confirm-lunch-end-start',
   'confirm-proxy-start',
@@ -83,6 +98,9 @@ const OFFLINE_GUARDED_ACTIONS = new Set([
   'finish-single-proc',
   'confirm-proxy-finish',
   'complete-workpad-procs',
+  'finish-workpad-charting',
+  'release-device-proc',
+  'activate-device-proc',
   'open-hold-modal',
   'apply-hold-reason',
   'apply-hold-custom',
@@ -133,12 +151,77 @@ function esc(str) {
     .replaceAll('"', '&quot;');
 }
 
+const toastTimers = new Map();
+
 function pushToast({ title, body, kind = 'danger', cardId = null, soundChannel = null, undoAction = null, undoPayload = null }) {
   const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  state.alerts.unshift({ id, title, body, kind, cardId, undoAction, undoPayload });
+  const item = { id, title, body, kind, cardId, undoAction, undoPayload, time: fmtMin(state.simMinutes) };
+  state.alerts.unshift(item);
   if (state.alerts.length > 3) state.alerts = state.alerts.slice(0, 3);
+  if (!Array.isArray(state.alertHistory)) state.alertHistory = [];
+  state.alertHistory.unshift({ id, title, body, kind, cardId, time: item.time });
+  if (state.alertHistory.length > 30) state.alertHistory = state.alertHistory.slice(0, 30);
+  state.ui.alertInboxUnread = Math.min(99, (Number(state.ui.alertInboxUnread) || 0) + 1);
   if (soundChannel) playSound(soundChannel, state.settings);
   renderAlerts();
+  updateAlertBellBadge();
+
+  const durationMs = undoAction ? 7000 : 4500;
+  const tid = setTimeout(() => {
+    toastTimers.delete(id);
+    if (state.alerts.some((a) => a.id === id)) {
+      state.alerts = state.alerts.filter((a) => a.id !== id);
+      renderAlerts();
+    }
+  }, durationMs);
+  toastTimers.set(id, tid);
+}
+
+function updateAlertBellBadge() {
+  const badge = document.getElementById('alert-inbox-badge');
+  if (!badge) return;
+  const cnt = Number(state.ui.alertInboxUnread) || 0;
+  if (cnt > 0) {
+    badge.textContent = String(cnt);
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+function openAlertInboxModal() {
+  state.ui.alertInboxUnread = 0;
+  updateAlertBellBadge();
+  saveState(state);
+  const hist = state.alertHistory || [];
+  openModal(`
+    <div class="modal-head">
+      <div class="modal-title">🔔 최근 알림함 (${hist.length}건)</div>
+      <div style="display:flex;gap:5px;align-items:center;">
+        ${hist.length ? `<button class="btn btn-xs" data-action="clear-alert-history">비우기</button>` : ''}
+        <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
+      </div>
+    </div>
+    ${
+      hist.length === 0
+        ? `<div style="padding:24px;text-align:center;color:var(--ink-muted);font-size:12.5px;">기록된 알림이 없습니다.</div>`
+        : `<div style="display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow-y:auto;">
+             ${hist
+               .map(
+                 (a) => `
+               <div style="border:1px solid var(--border-light);border-left:3px solid ${a.kind === 'danger' ? 'var(--signal-rose)' : a.kind === 'call' ? 'var(--part-nurse)' : 'var(--accent-teal)'};border-radius:7px;padding:7px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                 <div>
+                   <div style="font-size:12px;font-weight:700;">${esc(a.title)} <span class="num" style="font-size:10.5px;color:var(--ink-muted);font-weight:500;">${esc(a.time || '')}</span></div>
+                   <div style="font-size:11.5px;color:var(--ink-secondary);margin-top:2px;">${esc(a.body)}</div>
+                 </div>
+                 ${a.cardId ? `<button class="btn btn-xs" data-action="inbox-jump-card" data-card-id="${esc(a.cardId)}">이동</button>` : ''}
+               </div>
+             `
+               )
+               .join('')}
+           </div>`
+    }
+  `);
 }
 
 function renderAlerts() {
@@ -416,6 +499,18 @@ function checkAnesthesiaExpirations() {
 }
 
 function render() {
+  if (IS_TV_MODE) {
+    document.body.classList.add('tv-mode');
+    document.querySelector('.app-header')?.classList.add('hidden');
+    ['offline-bar', 'rx-alert-bar', 'consult-alert-bar', 'unread-chat-bar', 'update-banner'].forEach((id) => {
+      document.getElementById(id)?.classList.add('hidden');
+    });
+    const main = document.getElementById('app-main');
+    if (main) main.innerHTML = renderTvBoardView(state);
+    return;
+  }
+
+  document.body.classList.remove('tv-mode');
   const offline = isOfflineLocked(state);
   if (!offline) {
     state.lastSyncMin = state.simMinutes;
@@ -491,7 +586,9 @@ function render() {
   }
 
   const main = document.getElementById('app-main');
-  if (state.page === 'ops') main.innerHTML = renderOpsView(state, draft);
+  const animForRender = pendingAnim;
+  pendingAnim = {};
+  if (state.page === 'ops') main.innerHTML = renderOpsView(state, draft, animForRender);
   else if (state.page === 'rooms') main.innerHTML = renderRoomsView(state);
   else if (state.page === 'records') main.innerHTML = renderRecordsView(state);
   else if (state.page === 'analytics') main.innerHTML = renderAnalyticsView(state);
@@ -499,6 +596,7 @@ function render() {
   else if (state.page === 'mypage') main.innerHTML = renderMyPageView(state);
 
   renderAlerts();
+  updateAlertBellBadge();
 }
 
 function advanceTime(deltaMin) {
@@ -553,10 +651,24 @@ function submitCardForm() {
       target.name = name;
       target.chartNo = chartNo;
       target.tags = draft.vip ? ['★'] : [];
-      target.procedures = structuredClone(draft.procedures);
+      // 정산 추적이 걸린 이월·부분취소 시술은 일반 편집에서 유실·변조되지 않도록 원본 보존
+      const existingDisps = target.procedures.filter((p) => p.disposition === 'deferred' || p.disposition === 'partial_cancel');
+      const existingDispMap = new Map(existingDisps.map((p) => [p.uid, p]));
+      const nextProcs = structuredClone(draft.procedures).map((p) => {
+        if (existingDispMap.has(p.uid)) return existingDispMap.get(p.uid);
+        if (!state.settings.enableSedation && !target.sedation?.enabled) p.sleep = false;
+        return p;
+      });
+      for (const dp of existingDisps) {
+        if (!nextProcs.some((p) => p.uid === dp.uid)) nextProcs.push(dp);
+      }
+      target.procedures = nextProcs;
       target.requestNote = draft.requestNote.trim();
       target.designatedDoctorId = draft.designatedDoctorId;
       target.outTime = draft.outTime;
+      if (state.settings.enableSedation && nextProcs.some((p) => p.sleep) && !target.sedation?.enabled) {
+        target.sedation = { enabled: true, fastingChecked: false, consentChecked: false, guardianChecked: false, recoveryStartMin: null, recoveryMin: 30, dischargeApprovedBy: '', dischargeApprovedAt: '' };
+      }
       syncCardStageAfterProcChange(target, state.simMinutes);
     }
     state.ui.editingCardId = null;
@@ -567,6 +679,10 @@ function submitCardForm() {
   }
 
   const startStage = state.settings.includeReceptionFlow ? 'reception' : 'desk';
+  const newProcs = structuredClone(draft.procedures).map((p) => {
+    if (!state.settings.enableSedation) p.sleep = false;
+    return p;
+  });
   const newCard = {
     id: `c-${Date.now()}`,
     chartNo,
@@ -583,10 +699,13 @@ function submitCardForm() {
     consultPending: false,
     prepChecks: { cleansed: false, medReady: false, consentSigned: false },
     anesthesia: { active: false, durationMin: 0, startMin: null, endPointMin: null, expiredAlerted: false, area: '', injection: false },
+    sedation: state.settings.enableSedation && newProcs.some((p) => p.sleep)
+      ? { enabled: true, fastingChecked: false, consentChecked: false, guardianChecked: false, recoveryStartMin: null, recoveryMin: 30, dischargeApprovedBy: '', dischargeApprovedAt: '' }
+      : { enabled: false, fastingChecked: false, consentChecked: false, guardianChecked: false, recoveryStartMin: null, recoveryMin: 30, dischargeApprovedBy: '', dischargeApprovedAt: '' },
     prescriptionStatus: 'none',
     prescriptionDoctorId: '',
     chartMemo: '',
-    procedures: structuredClone(draft.procedures),
+    procedures: newProcs,
     registrar: state.currentUserName,
     timestamps: {
       reservedMin: state.simMinutes,
@@ -608,6 +727,24 @@ function submitCardForm() {
     soundChannel: 'desk',
   });
   render();
+}
+
+function syncMobileDeviceRoom(catalogId, loc) {
+  if (!catalogId || !loc) return;
+  for (const dev of state.devices || []) {
+    if (dev.mobility === 'mobile' && Array.isArray(dev.catalogIds) && dev.catalogIds.includes(catalogId)) {
+      dev.roomId = loc;
+    }
+  }
+}
+
+function returnMobileDeviceIfConfigured(catalogId) {
+  if (!catalogId) return;
+  for (const dev of state.devices || []) {
+    if (dev.mobility === 'mobile' && (dev.returnPolicy || 'return_home') === 'return_home' && Array.isArray(dev.catalogIds) && dev.catalogIds.includes(catalogId)) {
+      dev.roomId = dev.homeLocation || dev.roomId;
+    }
+  }
 }
 
 function executeStartBundle(card, uids, docId, prevAction = 'none', { endLunchIfBlocked = false } = {}) {
@@ -642,13 +779,24 @@ function executeStartBundle(card, uids, docId, prevAction = 'none', { endLunchIf
     }
   }
 
-  for (const proc of procs) {
+  const bundleStartId = procs.length > 1 ? `bs-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` : '';
+  const loc = getCardLocation(card);
+  const trackedCats = new Set((state.devices || []).flatMap((d) => d.catalogIds || []));
+  const sortedProcs = [...procs].sort((a, b) => (a.flowOrder ?? 30) - (b.flowOrder ?? 30));
+  let firstDevSynced = false;
+  for (const proc of sortedProcs) {
     proc.doctorId = docId;
     proc.status = 'in_progress';
     proc.startMin = state.simMinutes;
+    proc.bundleStartId = bundleStartId;
+    proc.deviceState = '';
     proc.holdReason = '';
     proc.holdUrgent = false;
     proc.returnedFromWaiting = false;
+    if (!firstDevSynced && loc && proc.catalogId && trackedCats.has(proc.catalogId)) {
+      syncMobileDeviceRoom(proc.catalogId, loc);
+      firstDevSynced = true;
+    }
   }
   card.stage = 'active';
   card.timestamps.procStartMin = card.timestamps.procStartMin ?? state.simMinutes;
@@ -659,11 +807,21 @@ function executeStartBundle(card, uids, docId, prevAction = 'none', { endLunchIf
     startSimMin: state.simMinutes,
     dismissed: false,
   };
+  const startedUids = procs.map((p) => p.uid);
   if (state.currentDoctorId === docId) {
     state.ui.centerPanelMode = 'workpad';
     state.ui.regCollapsed = false;
+    state.ui.workpadCardId = card.id;
   }
-  playSound('in_progress', state.settings);
+  appendAuditLog(state, '시술 시작', `#${card.chartNo} ${card.name} · ${doc?.name || docId} (입력: ${state.currentUserName})`);
+  pushToast({
+    title: `${doc?.name || '원장'} 시술 시작됨`,
+    body: `#${card.chartNo} ${card.name} (${getCardLocation(card) || '-'}) · 실수로 눌렀다면 바로 취소할 수 있습니다.`,
+    kind: 'info',
+    soundChannel: 'in_progress',
+    undoAction: 'undo-start-bundle',
+    undoPayload: { cardId: card.id, uids: startedUids },
+  });
   render();
 }
 
@@ -748,25 +906,28 @@ function attemptStartBundle(
     return;
   }
 
-  // 2) 원장이 타 원장 지정 시술을 대신 누르려 할 때 경고 확인
-  if (caps.isDoctor && state.currentDoctorId && docId !== state.currentDoctorId && !skipOtherDocConfirm) {
+  // 2) 원장이 타 원장 지정 시술을 본인으로 변경하거나, '변경 ▾'으로 타 원장을 대신 선택해 시작할 때 확인 1회
+  const designatedDoc = card.designatedDoctorId ? getDoctorById(state.doctors, card.designatedDoctorId) : null;
+  const isOtherOverride = caps.isDoctor && state.currentDoctorId && docId !== state.currentDoctorId;
+  const isDesigMismatch = caps.isDoctor && designatedDoc && designatedDoc.id !== docId;
+  if ((isOtherOverride || isDesigMismatch) && !skipOtherDocConfirm) {
     openModal(`
       <div class="modal-head">
-        <div class="modal-title">⚠ 타 원장 지정 시술 확인</div>
+        <div class="modal-title">${isOtherOverride ? '타 원장 이름으로 변경 · 시작 확인' : '지정 원장 변경 · 시작 확인'}</div>
         <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
       </div>
       <p style="font-size:13px;margin:0 0 12px;">
-        선택된 담당 원장이 본인이 아닌 <strong>${esc(doc.name)}</strong>입니다.<br/>
-        실수로 다른 원장 시술을 시작하는 것이 아닌지 확인해 주세요.
+        ${
+          isOtherOverride
+            ? `현재 로그인은 <strong>${esc(state.currentUserName)}</strong>이며, 시술 원장을 <strong>${esc(doc.name)}</strong>로 변경해 시작합니다.<br/>고객: <strong>#${esc(card.chartNo)} ${esc(card.name)}</strong> (${esc(procNames)})`
+            : `<strong>#${esc(card.chartNo)} ${esc(card.name)}</strong> 고객은 <strong>${esc(designatedDoc.name)} 지정</strong> 시술입니다.<br/>담당 원장을 <strong>${esc(doc.name)}</strong>로 변경하고 시술을 시작할까요?`
+        }
       </p>
-      <div style="display:flex;flex-direction:column;gap:7px;">
-        <button class="btn btn-primary" data-action="confirm-other-doc-start" data-card-id="${esc(card.id)}" data-uids="${esc(uidStr)}" data-doc-id="${esc(state.currentDoctorId)}" data-end-lunch="${endLunchIfBlocked ? '1' : ''}">
-          내 이름(${esc(state.currentUserName)})으로 변경해서 내가 시작
-        </button>
-        <button class="btn btn-amber" data-action="confirm-other-doc-start" data-card-id="${esc(card.id)}" data-uids="${esc(uidStr)}" data-doc-id="${esc(docId)}" data-end-lunch="${endLunchIfBlocked ? '1' : ''}">
-          ${esc(doc.name)} 이름으로 대신 시작
-        </button>
+      <div style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;">
         <button class="btn" data-action="close-modal">취소</button>
+        <button class="btn btn-amber" data-action="confirm-other-doc-start" data-card-id="${esc(card.id)}" data-uids="${esc(uidStr)}" data-doc-id="${esc(docId)}" data-end-lunch="${endLunchIfBlocked ? '1' : ''}">
+          ${esc(doc.name)}로 ${isOtherOverride ? '대신 시작' : '변경 · 시작'}
+        </button>
       </div>
     `);
     return;
@@ -775,7 +936,7 @@ function attemptStartBundle(
   // 3) 이전 진행중 시술이 남아있으면 완료/보류 분기 확인
   const prevActive = state.cards
     .filter((c) => c.stage === 'active')
-    .flatMap((c) => c.procedures.filter((p) => p.status === 'in_progress' && p.doctorId === docId && !(c.id === card.id && selectedSet.has(p.uid))).map((p) => ({ c, p })));
+    .flatMap((c) => activeProcs(c).filter((p) => p.status === 'in_progress' && p.doctorId === docId && !(c.id === card.id && selectedSet.has(p.uid))).map((p) => ({ c, p })));
 
   if (prevActive.length > 0) {
     const desc = prevActive.map((x) => `#${x.c.chartNo} ${x.c.name} (${x.p.name})`).join(', ');
@@ -806,7 +967,6 @@ function attemptStartBundle(
 function notifyRemainingWaitingProcs(card) {
   const remWait = activeProcs(card).filter((p) => p.status === 'waiting');
   if (remWait.length > 0) {
-    state.ui.activeStage = 'waiting';
     pushToast({
       title: `남은 대기 시술 ${remWait.length}건 — 시술대기 확인`,
       body: `#${card.chartNo} ${card.name} (${getCardLocation(card) || '위치 미정'}) — ${remWait.map((p) => p.name).join(', ')}`,
@@ -820,13 +980,20 @@ function notifyRemainingWaitingProcs(card) {
 function executeFinishSingleProc(card, proc) {
   proc.status = 'completed';
   proc.endMin = state.simMinutes;
+  proc.deviceState = '';
+  returnMobileDeviceIfConfigured(proc.catalogId);
   card.lastDoctorId = proc.doctorId || card.lastDoctorId;
+  card.chartStatus = 'pending';
+  card.chartDoctorId = proc.doctorId || state.currentDoctorId || card.chartDoctorId || '';
+  if (state.currentDoctorId && (!proc.doctorId || proc.doctorId === state.currentDoctorId)) {
+    state.ui.workpadCardId = card.id;
+  }
   const beforeStage = card.stage;
   syncCardStageAfterProcChange(card, state.simMinutes);
   const movedAftercare = beforeStage !== 'aftercare' && card.stage === 'aftercare';
   pushToast({
     title: '시술 완료 처리',
-    body: `#${card.chartNo} ${proc.name} 완료 (${hasUnfinishedProcs(card) ? '남은 시술 확인' : '후관리로 이동'})`,
+    body: `#${card.chartNo} ${proc.name} 완료 (${hasUnfinishedProcs(card) ? '남은 시술 확인' : '후관리 인계됨'})`,
     kind: 'info',
     soundChannel: movedAftercare ? 'aftercare' : null,
   });
@@ -838,6 +1005,14 @@ function applyHoldByReason(card, proc, reasonObj, customText = '') {
   const reasonLabel = reasonObj.id === 'custom' ? (customText.trim() || '기타 보류') : reasonObj.label;
   proc.startMin = null;
   proc.holdReason = reasonLabel;
+  if (!Array.isArray(card.holdHistory)) card.holdHistory = [];
+  card.holdHistory.push({
+    uid: proc.uid,
+    procName: proc.name,
+    reason: reasonLabel,
+    at: fmtMin(state.simMinutes),
+    by: state.currentUserName,
+  });
 
   if (reasonObj.route === 'waiting_change_doc') {
     proc.status = 'waiting';
@@ -1171,10 +1346,45 @@ document.addEventListener('click', (e) => {
       state.ui.completedSort = el.dataset.sort || 'checkout_desc';
       render();
       break;
+    case 'set-compact-cards':
+      state.ui.compactCards = el.dataset.compact === '1';
+      state.ui.expandedCardIds = [];
+      render();
+      break;
+    case 'toggle-card-expand': {
+      const cid = el.dataset.cardId;
+      if (!cid) break;
+      const list = Array.isArray(state.ui.expandedCardIds) ? [...state.ui.expandedCardIds] : [];
+      const idx = list.indexOf(cid);
+      if (idx >= 0) {
+        list.splice(idx, 1);
+      } else {
+        list.push(cid);
+        pendingAnim = { expandedCardId: cid };
+      }
+      state.ui.expandedCardIds = list;
+      render();
+      break;
+    }
+    case 'open-tv-window':
+      window.open('./?tv=1', 'clinic-ops-tv', 'noopener');
+      break;
     case 'add-card-comment': {
       if (!card) break;
       const inp = document.querySelector(`.card-comment-input[data-comment-card-id="${card.id}"]`);
-      addCommentToCard(card, inp?.value || '');
+      if ((inp?.value || '').trim()) {
+        state.ui.openCommentCardId = '';
+        addCommentToCard(card, inp.value);
+      }
+      break;
+    }
+    case 'toggle-comment-compose': {
+      if (!card) break;
+      state.ui.openCommentCardId = state.ui.openCommentCardId === card.id ? '' : card.id;
+      render();
+      if (state.ui.openCommentCardId === card.id) {
+        document.querySelector(`.card-comment-input[data-comment-card-id="${card.id}"]`)?.focus();
+      }
       break;
     }
     case 'toggle-chat-collapse':
@@ -1254,10 +1464,14 @@ document.addEventListener('click', (e) => {
       }
       break;
     }
-    case 'remove-draft-proc':
-      draft.procedures.splice(Number(el.dataset.idx), 1);
+    case 'remove-draft-proc': {
+      const idx = Number(el.dataset.idx);
+      const targetProc = draft.procedures[idx];
+      if (targetProc && (targetProc.disposition === 'deferred' || targetProc.disposition === 'partial_cancel')) break;
+      draft.procedures.splice(idx, 1);
       render();
       break;
+    }
     case 'delete-card-proc': {
       if (!card || !getRoleCaps(state).canDeleteProcInPrep) break;
       const proc = card.procedures.find((p) => p.uid === el.dataset.uid);
@@ -1284,6 +1498,160 @@ document.addEventListener('click', (e) => {
       if (!proc || !proc.deleted) break;
       card.procedures = card.procedures.filter((p) => p.uid !== proc.uid);
       syncCardStageAfterProcChange(card, state.simMinutes);
+      render();
+      break;
+    }
+    case 'open-proc-disposition-modal': {
+      const caps = getRoleCaps(state);
+      if (!card || (!caps.canDeleteProcInPrep && !caps.isDoctor)) break;
+      const proc = card.procedures.find((p) => p.uid === el.dataset.uid);
+      if (!proc || proc.deleted || proc.status === 'completed' || proc.status === 'in_progress') {
+        if (proc?.status === 'in_progress') {
+          pushToast({ title: '진행중 시술은 보류 후 처리', body: '진행 중인 시술은 먼저 보류 또는 시술대기로 되돌린 뒤 이월·부분 취소할 수 있습니다.', kind: 'info' });
+        }
+        break;
+      }
+      openModal(`
+        <div class="modal-head">
+          <div class="modal-title">시술 당일 이월 · 부분 취소 — #${esc(card.chartNo)} ${esc(card.name)}</div>
+          <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
+        </div>
+        <div style="font-size:12.5px;color:var(--ink-secondary);margin-bottom:10px;">
+          대상 시술: <strong>${esc(proc.name)} (${esc(proc.optionLabel)})</strong><br/>
+          단순 오입력 삭제(✕)와 달리 정산·환불·다음 방문 추적 기록이 남으며, 데스크 정산 확인 전에는 귀가 완료가 잠깁니다.
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+          <label style="border:1.5px solid #F59E0B;background:#FFFBEB;border-radius:8px;padding:9px 10px;cursor:pointer;display:flex;gap:7px;align-items:flex-start;">
+            <input type="radio" name="disp-kind" value="deferred" checked style="margin-top:2px;" />
+            <div><strong style="font-size:12.5px;color:#92400E;">당일 이월 (다음 방문)</strong><div style="font-size:11px;color:var(--ink-secondary);">오늘 미시행 · 다음 내원 시 이어서 진행</div></div>
+          </label>
+          <label style="border:1.5px solid #FCA5A5;background:#FFF5F5;border-radius:8px;padding:9px 10px;cursor:pointer;display:flex;gap:7px;align-items:flex-start;">
+            <input type="radio" name="disp-kind" value="partial_cancel" style="margin-top:2px;" />
+            <div><strong style="font-size:12.5px;color:#991B1B;">부분 취소 (환불 요청)</strong><div style="font-size:11px;color:var(--ink-secondary);">이 시술만 취소 · 데스크 환불 정산 필요</div></div>
+          </label>
+        </div>
+        <div class="chip-grid" style="margin-bottom:8px;">
+          ${['아웃타임(시간 부족)', '피부 컨디션·자극', '고객 변심·일정 변경', '기기 대기 지연']
+            .map((r) => `<button type="button" class="chip" data-action="fill-disp-reason" data-text="${esc(r)}">${esc(r)}</button>`)
+            .join('')}
+        </div>
+        <input id="disp-reason-input" class="input" placeholder="이월 또는 부분 취소 사유를 입력하세요 (필수)" />
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:12px;">
+          <button class="btn" data-action="close-modal">취소</button>
+          <button class="btn btn-primary" data-action="submit-proc-disposition" data-card-id="${esc(card.id)}" data-uid="${esc(proc.uid)}">이월 · 부분 취소 적용</button>
+        </div>
+      `);
+      break;
+    }
+    case 'fill-disp-reason': {
+      const inp = document.getElementById('disp-reason-input');
+      if (inp) inp.value = el.dataset.text || '';
+      break;
+    }
+    case 'submit-proc-disposition': {
+      const caps = getRoleCaps(state);
+      if (!card || (!caps.canDeleteProcInPrep && !caps.isDoctor)) break;
+      const proc = card.procedures.find((p) => p.uid === el.dataset.uid);
+      if (!proc || proc.deleted || proc.status === 'completed' || proc.status === 'in_progress') break;
+      const kind = document.querySelector('input[name="disp-kind"]:checked')?.value === 'partial_cancel' ? 'partial_cancel' : 'deferred';
+      const reason = (document.getElementById('disp-reason-input')?.value || '').trim();
+      if (!reason) {
+        pushToast({ title: '사유 필수', body: '이월 또는 부분 취소 사유를 입력해 주세요.', kind: 'danger' });
+        break;
+      }
+      proc.disposition = kind;
+      proc.dispositionReason = reason;
+      proc.dispositionBy = state.currentUserName;
+      proc.dispositionAt = fmtMin(state.simMinutes);
+      proc.deskSettled = false;
+      proc.status = 'prep';
+      proc.calledMin = null;
+      proc.startMin = null;
+      proc.holdUrgent = false;
+      syncCardStageAfterProcChange(card, state.simMinutes);
+      const label = kind === 'partial_cancel' ? '부분 취소(환불요청)' : '당일 이월';
+      appendAuditLog(state, label, `#${card.chartNo} ${card.name} · ${proc.name}`, reason);
+      closeModal();
+      pushToast({ title: `${label} 반영됨`, body: `#${card.chartNo} ${proc.name} — 데스크 정산 확인 대기 항목에 추가되었습니다.`, kind: 'info' });
+      render();
+      break;
+    }
+    case 'revert-proc-disposition': {
+      const caps = getRoleCaps(state);
+      if (!card || card.stage === 'completed' || (!caps.canDeleteProcInPrep && !caps.isDoctor)) break;
+      const proc = card.procedures.find((p) => p.uid === el.dataset.uid);
+      if (!proc || !proc.disposition) break;
+      const prevLabel = proc.disposition === 'partial_cancel' ? '부분 취소' : '당일 이월';
+      proc.disposition = '';
+      proc.dispositionReason = '';
+      proc.dispositionBy = '';
+      proc.dispositionAt = '';
+      proc.deskSettled = false;
+      proc.status = 'prep';
+      syncCardStageAfterProcChange(card, state.simMinutes);
+      appendAuditLog(state, `${prevLabel} 원복`, `#${card.chartNo} ${card.name} · ${proc.name}`);
+      pushToast({ title: `${prevLabel} 원복 완료`, body: `#${card.chartNo} ${proc.name} 시술이 준비중으로 복귀했습니다.`, kind: 'info' });
+      render();
+      break;
+    }
+    case 'toggle-disposition-settled': {
+      const caps = getRoleCaps(state);
+      if (!card || !caps.canOperateAftercare) break;
+      const proc = card.procedures.find((p) => p.uid === el.dataset.uid);
+      if (!proc || !proc.disposition) break;
+      proc.deskSettled = !proc.deskSettled;
+      appendAuditLog(state, '이월·환불 데스크 확인', `#${card.chartNo} ${card.name} · ${proc.name} (${proc.deskSettled ? '확인' : '해제'})`);
+      render();
+      break;
+    }
+    case 'toggle-sedation-check': {
+      const caps = getRoleCaps(state);
+      if (!card || (!caps.canOperatePrep && !caps.canOperateAftercare && !caps.isDoctor)) break;
+      const key = el.dataset.key;
+      if (!['fastingChecked', 'consentChecked', 'guardianChecked'].includes(key)) break;
+      if (!card.sedation) {
+        card.sedation = { enabled: true, fastingChecked: false, consentChecked: false, guardianChecked: false, recoveryStartMin: null, recoveryMin: 30, dischargeApprovedBy: '', dischargeApprovedAt: '' };
+      }
+      card.sedation[key] = !card.sedation[key];
+      if (!card.sedation[key] && card.sedation.dischargeApprovedBy) {
+        card.sedation.dischargeApprovedBy = '';
+        card.sedation.dischargeApprovedAt = '';
+      }
+      render();
+      break;
+    }
+    case 'start-sedation-recovery': {
+      const caps = getRoleCaps(state);
+      if (!card || (!caps.canOperatePrep && !caps.canOperateAftercare && !caps.isDoctor)) break;
+      if (!card.sedation) {
+        card.sedation = { enabled: true, fastingChecked: false, consentChecked: false, guardianChecked: false, recoveryStartMin: null, recoveryMin: 30, dischargeApprovedBy: '', dischargeApprovedAt: '' };
+      }
+      card.sedation.enabled = true;
+      card.sedation.recoveryStartMin = state.simMinutes;
+      appendAuditLog(state, '수면 회복실 시작', `#${card.chartNo} ${card.name} (${fmtMin(state.simMinutes)})`);
+      pushToast({ title: '수면 회복실 타이머 시작', body: `#${card.chartNo} ${card.name} — 30분 회복 및 의료진 퇴실 승인 대기`, kind: 'info' });
+      render();
+      break;
+    }
+    case 'approve-sedation-discharge': {
+      const caps = getRoleCaps(state);
+      if (!card || !caps.isDoctor) break;
+      const safe = getSedationSafetyStatus(card, state.simMinutes);
+      if (!safe.canApproveDischarge) {
+        pushToast({
+          title: '수면 퇴실 승인 조건 미충족',
+          body: `후관리 단계 진입 후 금식·동의서·보호자 확인 및 회복 30분 경과가 필요합니다. (${safe.missing.join(', ')})`,
+          kind: 'danger',
+        });
+        break;
+      }
+      if (!card.sedation) {
+        card.sedation = { enabled: true, fastingChecked: false, consentChecked: false, guardianChecked: false, recoveryStartMin: null, recoveryMin: 30, dischargeApprovedBy: '', dischargeApprovedAt: '' };
+      }
+      card.sedation.dischargeApprovedBy = state.currentUserName;
+      card.sedation.dischargeApprovedAt = fmtMin(state.simMinutes);
+      appendAuditLog(state, '수면 의료진 퇴실 승인', `#${card.chartNo} ${card.name} (${state.currentUserName})`);
+      pushToast({ title: '수면 의료진 퇴실 승인 완료', body: `#${card.chartNo} ${card.name} — 수면 퇴실 잠금이 해제되었습니다.`, kind: 'info' });
       render();
       break;
     }
@@ -1390,7 +1758,6 @@ document.addEventListener('click', (e) => {
         if (!card.designatedDoctorId && card.lastDoctorId) card.designatedDoctorId = card.lastDoctorId;
       }
       syncCardStageAfterProcChange(card, state.simMinutes);
-      if (!isSpot) state.ui.activeStage = 'prep';
       closeModal();
       pushToast({
         title: isSpot ? `현장 추가 완료 ${addedCount}건 (후수납)` : `추가 시술 ${addedCount}건 → 준비중`,
@@ -1493,12 +1860,103 @@ document.addEventListener('click', (e) => {
     }
 
     // SVG 도면 방 클릭 → 상세 + 기기 위치 편집(대표원장) + 구역 가변 전환 모달
+    case 'open-consult-room-modal': {
+      const roomId = el.dataset.consultRoom;
+      const cr = CONSULT_ROOMS.find((x) => x.id === roomId);
+      if (!cr) break;
+      const occ = state.cards.find((c) => c.stage === 'reception' && c.consultRoom === roomId);
+      const waitingLobby = state.cards.filter((c) => c.stage === 'reception' && !c.consultRoom);
+      const caps = getRoleCaps(state);
+      const canAssign = caps.isCounselor || caps.isCoord || caps.isAdmin;
+      const elapsed = occ ? Math.max(0, state.simMinutes - (occ.timestamps?.consultStartMin ?? occ.timestamps?.arrivedMin ?? state.simMinutes)) : 0;
+      openModal(`
+        <div class="modal-head">
+          <div class="modal-title">${esc(cr.name)} (${esc(cr.id)}) 실시간 현황</div>
+          <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
+        </div>
+        ${
+          occ
+            ? `<div style="border:1px solid #CA8A04;background:#FEF9C3;padding:10px 12px;border-radius:8px;margin-bottom:10px;">
+                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                   <div>
+                     <strong>#${esc(occ.chartNo)} ${esc(occ.name)}</strong>
+                     <span class="badge badge-amber num" style="margin-left:5px;">상담 ${elapsed}분 경과</span>
+                     <div style="font-size:12px;color:#713F12;margin-top:3px;">담당: ${esc(occ.counselorName || '상담실장')} · ${esc(occ.requestNote || '상담 진행 중')}</div>
+                   </div>
+                   <button class="btn btn-xs" data-action="open-waterfall-modal" data-card-id="${esc(occ.id)}">타임라인</button>
+                 </div>
+                 ${
+                   canAssign
+                     ? `<div style="display:flex;gap:6px;margin-top:10px;">
+                          <button class="btn btn-sm btn-primary btn-flex" data-action="finish-consult-modal" data-card-id="${esc(occ.id)}">상담·수납 완료 → 업무방</button>
+                          <button class="btn btn-sm" data-action="vacate-consult-room" data-card-id="${esc(occ.id)}">로비 대기로 비우기</button>
+                        </div>`
+                     : ''
+                 }
+               </div>`
+            : `<div style="background:var(--bg-subtle);padding:10px 12px;border-radius:8px;font-size:12.5px;color:var(--ink-muted);margin-bottom:10px;">현재 비어 있는 상담실입니다.</div>`
+        }
+        ${
+          !occ && canAssign
+            ? `<div>
+                 <div class="field-label"><span>로비 상담 대기 고객 바로 입실 (${waitingLobby.length}명)</span></div>
+                 ${
+                   waitingLobby.length === 0
+                     ? `<div style="font-size:12px;color:var(--ink-muted);padding:6px 0;">현재 로비에 상담 대기 중인 고객이 없습니다.</div>`
+                     : `<div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">
+                          ${waitingLobby
+                            .map((w) => {
+                              const wm = Math.max(0, state.simMinutes - (w.timestamps?.arrivedMin ?? state.simMinutes));
+                              return `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 9px;border:1px solid var(--border-light);border-radius:7px;">
+                                <span style="font-size:12.5px;"><strong>#${esc(w.chartNo)} ${esc(w.name)}</strong> <span class="num" style="color:var(--ink-muted);">(대기 ${wm}분)</span></span>
+                                <button class="btn btn-xs btn-primary" data-action="seat-lobby-to-consult" data-card-id="${esc(w.id)}" data-consult-room="${esc(cr.id)}">${esc(cr.id)} 입실</button>
+                              </div>`;
+                            })
+                            .join('')}
+                        </div>`
+                 }
+               </div>`
+            : ''
+        }
+      `);
+      break;
+    }
+    case 'seat-lobby-to-consult': {
+      const caps = getRoleCaps(state);
+      if (!card || (!caps.isCounselor && !caps.isCoord && !caps.isAdmin)) break;
+      const roomId = el.dataset.consultRoom;
+      card.consultRoom = roomId;
+      card.counselorName = caps.isCounselor ? state.currentUserName : card.counselorName || '실장 1';
+      card.timestamps.consultStartMin = card.timestamps.consultStartMin ?? state.simMinutes;
+      closeModal();
+      pushToast({ title: `${roomId} 상담 시작`, body: `#${card.chartNo} ${card.name} — ${roomId} 입실 반영`, kind: 'info' });
+      render();
+      break;
+    }
+    case 'vacate-consult-room': {
+      if (!card) break;
+      card.consultRoom = '';
+      closeModal();
+      render();
+      break;
+    }
+    case 'finish-consult-modal': {
+      if (!card) break;
+      card.stage = 'desk';
+      card.consultRoom = '';
+      card.timestamps.registeredMin = state.simMinutes;
+      closeModal();
+      pushToast({ title: '상담 완료 → 업무방', body: `#${card.chartNo} ${card.name}님이 업무방으로 인계되었습니다.`, kind: 'info', soundChannel: 'desk' });
+      render();
+      break;
+    }
     case 'open-floor-room-modal': {
       const room = state.rooms.find((r) => r.id === el.dataset.roomId);
       if (!room) break;
       const caps = getRoleCaps(state);
       const occ = state.cards.find((c) => (c.stage === 'active' || c.stage === 'aftercare') && getCardLocation(c) === room.id);
       const devs = Array.isArray(room.devices) ? room.devices : [];
+      const mobileHere = (state.devices || []).filter((d) => d.mobility === 'mobile' && d.roomId === room.id);
       openModal(`
         <div class="modal-head">
           <div class="modal-title">${esc(room.name)} (${esc(room.id)}) — 현재 구역: ${esc(room.zone)}</div>
@@ -1517,9 +1975,19 @@ document.addEventListener('click', (e) => {
               : `<div style="background:var(--bg-subtle);padding:10px 12px;border-radius:8px;font-size:12.5px;color:var(--ink-muted);">현재 비어 있는 방입니다.</div>`
           }
         </div>
+        ${
+          mobileHere.length > 0
+            ? `<div style="border-top:1px solid var(--border-light);padding-top:10px;margin-bottom:12px;">
+                 <div class="field-label"><span>🔄 현재 이 방의 이동식 기기 (시술 콜·시작 기준 자동 감지)</span></div>
+                 <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">
+                   ${mobileHere.map((m) => `<span class="tv-mob-tag">🔄 ${esc(m.name)}</span>`).join('')}
+                 </div>
+               </div>`
+            : ''
+        }
         <div style="border-top:1px solid var(--border-light);padding-top:10px;margin-bottom:12px;">
           <div class="field-label">
-            <span>⚙ 배치된 고정 시술 기기 (이동식 기기는 미등록)</span>
+            <span>⚙ 배치된 고정 시술 기기</span>
             ${caps.canEditRoomDevices ? `<span class="badge badge-combo">편집 가능</span>` : ''}
           </div>
           ${
@@ -1542,6 +2010,160 @@ document.addEventListener('click', (e) => {
           </div>
         </div>
       `);
+      break;
+    }
+    case 'toggle-nurse-dev-bar':
+      state.ui.nurseDeviceBarCollapsed = !state.ui.nurseDeviceBarCollapsed;
+      render();
+      break;
+    case 'release-device-proc': {
+      const caps = getRoleCaps(state);
+      if (!card || !caps.canOperatePrep) break;
+      const proc = card.procedures.find((p) => p.uid === el.dataset.uid);
+      const dev = (state.devices || []).find((d) => d.id === el.dataset.deviceId);
+      if (!proc || !dev) break;
+      proc.deviceState = 'released';
+      if (dev.mobility === 'mobile' && (dev.returnPolicy || 'return_home') === 'return_home') {
+        dev.roomId = dev.homeLocation || dev.roomId;
+      }
+      // 같은 묶음의 다음 미반납 기기 시술이 있으면 자동 투입(active) 승격
+      const trackedCats = new Set((state.devices || []).flatMap((d) => d.catalogIds || []));
+      const nextStaged = activeProcs(card)
+        .filter((p) => p.status === 'in_progress' && p.uid !== proc.uid && p.deviceState !== 'released' && p.deviceState !== 'active' && trackedCats.has(p.catalogId))
+        .sort((a, b) => (a.flowOrder ?? 30) - (b.flowOrder ?? 30))[0];
+      let promotedLabel = '';
+      if (nextStaged) {
+        nextStaged.deviceState = 'active';
+        const loc = getCardLocation(card);
+        if (loc) syncMobileDeviceRoom(nextStaged.catalogId, loc);
+        promotedLabel = nextStaged.name;
+      }
+      appendAuditLog(
+        state,
+        '기기 반납',
+        `${dev.shortName || dev.name} 반납 (#${card.chartNo})${promotedLabel ? ` → ${promotedLabel} 자동 투입` : ''}`
+      );
+      pushToast({
+        title: `${dev.shortName || dev.name} 반납 완료`,
+        body: promotedLabel
+          ? `즉시 사용 가능(${dev.mobility === 'mobile' ? dev.roomId : dev.homeLocation}) · 후속 ${promotedLabel} 사용 중 전환`
+          : `즉시 사용 가능 (${dev.mobility === 'mobile' ? dev.roomId : dev.homeLocation})`,
+        kind: 'info',
+      });
+      render();
+      break;
+    }
+    case 'activate-device-proc': {
+      const caps = getRoleCaps(state);
+      if (!card || !caps.canOperatePrep) break;
+      const proc = card.procedures.find((p) => p.uid === el.dataset.uid);
+      const dev = (state.devices || []).find((d) => d.id === el.dataset.deviceId);
+      if (!proc || !dev) break;
+      proc.deviceState = 'active';
+      const loc = getCardLocation(card);
+      if (loc) syncMobileDeviceRoom(proc.catalogId, loc);
+      appendAuditLog(state, '기기 투입', `${dev.shortName || dev.name} → ${loc || '-'} (#${card.chartNo} ${proc.name})`);
+      pushToast({
+        title: `${dev.shortName || dev.name} 투입됨`,
+        body: `${loc || '-'} · #${card.chartNo} ${card.name} (${proc.name}) 사용 중 전환`,
+        kind: 'info',
+      });
+      render();
+      break;
+    }
+    case 'open-add-device-modal': {
+      if (!state.isAdmin) break;
+      openModal(`
+        <div class="modal-head">
+          <div class="modal-title">+ 새 실물 기기 추가</div>
+          <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <div>
+            <div class="field-label"><span>기기 정식 명칭</span></div>
+            <input id="new-dev-name" class="input" placeholder="예: 인모드 리프팅 1호기" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <div class="field-label"><span>현황판 약칭</span></div>
+              <input id="new-dev-short" class="input" placeholder="예: 인모드" />
+            </div>
+            <div>
+              <div class="field-label"><span>구분</span></div>
+              <select id="new-dev-mob" class="select">
+                <option value="fixed">고정 기기</option>
+                <option value="mobile">🔄 이동식 기기</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <div class="field-label"><span>기본 거치 위치 (방/구역 직접 입력)</span></div>
+              <input id="new-dev-home" class="input" value="직원 준비실" placeholder="예: 레1, 직원 준비실" />
+            </div>
+            <div>
+              <div class="field-label"><span>이동식 반납 시 동작</span></div>
+              <select id="new-dev-policy" class="select">
+                <option value="return_home">반납 시 기본 위치 복귀</option>
+                <option value="stay_last">마지막 사용 방에 유지</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <div class="field-label"><span>연결 시술 (대기 큐 자동 연동)</span></div>
+            <select id="new-dev-cat" class="select">
+              <option value="">연결 시술 선택 (선택)</option>
+              ${state.catalog.map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.targetZone)})</option>`).join('')}
+            </select>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:4px;">
+            <button class="btn" data-action="close-modal">취소</button>
+            <button class="btn btn-primary" data-action="submit-add-device">기기 등록</button>
+          </div>
+        </div>
+      `);
+      break;
+    }
+    case 'submit-add-device': {
+      if (!state.isAdmin) break;
+      const name = (document.getElementById('new-dev-name')?.value || '').trim();
+      const shortName = (document.getElementById('new-dev-short')?.value || '').trim() || name.split(' ')[0];
+      const mobility = document.getElementById('new-dev-mob')?.value === 'mobile' ? 'mobile' : 'fixed';
+      const homeLocation = (document.getElementById('new-dev-home')?.value || '').trim() || '직원 준비실';
+      const returnPolicy = document.getElementById('new-dev-policy')?.value === 'stay_last' ? 'stay_last' : 'return_home';
+      const catId = document.getElementById('new-dev-cat')?.value || '';
+      if (!name) {
+        pushToast({ title: '입력 확인', body: '기기 정식 명칭을 입력해 주세요.', kind: 'danger' });
+        break;
+      }
+      if (!Array.isArray(state.devices)) state.devices = [];
+      state.devices.push({
+        id: `dev-${Date.now()}`,
+        name,
+        shortName,
+        mobility,
+        roomId: homeLocation,
+        homeLocation,
+        returnPolicy,
+        moveRange: '',
+        catalogIds: catId ? [catId] : [],
+        status: 'ok',
+      });
+      appendAuditLog(state, '실물 기기 추가', `${name} (${mobility === 'mobile' ? '이동식' : '고정'} · 거치 ${homeLocation})`);
+      closeModal();
+      pushToast({ title: '기기 추가 완료', body: `${name} — 기본 거치 ${homeLocation}`, kind: 'info' });
+      render();
+      break;
+    }
+    case 'admin-del-device': {
+      if (!state.isAdmin) break;
+      const idx = (state.devices || []).findIndex((d) => d.id === el.dataset.deviceId);
+      if (idx >= 0) {
+        const removed = state.devices[idx];
+        state.devices.splice(idx, 1);
+        appendAuditLog(state, '실물 기기 삭제', removed.name);
+        render();
+      }
       break;
     }
     case 'save-room-devices-modal': {
@@ -1595,7 +2217,7 @@ document.addEventListener('click', (e) => {
     }
     case 'apply-vegas-paste': {
       const raw = document.getElementById('vegas-paste-area')?.value || '';
-      const parsed = parseVegasClipboardText(raw, state.catalog);
+      const parsed = parseVegasClipboardText(raw, state.catalog, { enableSedation: Boolean(state.settings.enableSedation) });
       if (parsed.chartNo) {
         draft.chartNo = parsed.chartNo;
         if (!draft.name) draft.name = `고객 ${parsed.chartNo}`;
@@ -1624,8 +2246,8 @@ document.addEventListener('click', (e) => {
     case 'finish-consult':
       if (!card) break;
       card.stage = 'desk';
+      card.consultRoom = '';
       card.timestamps.registeredMin = state.simMinutes;
-      state.ui.activeStage = 'desk';
       pushToast({ title: '상담 완료 → 업무방', body: `#${card.chartNo} ${card.name}님이 업무방으로 인계되었습니다.`, kind: 'info', soundChannel: 'desk' });
       render();
       break;
@@ -1635,11 +2257,40 @@ document.addEventListener('click', (e) => {
       card.timestamps.cleansedMin = state.simMinutes;
       card.timestamps.prepStartMin = state.simMinutes;
       card.stage = 'active';
-      card.procedures.forEach((p) => { if (p.status === 'unprepared') p.status = 'prep'; });
-      state.ui.activeStage = 'prep';
+      activeProcs(card).forEach((p) => { if (p.status === 'unprepared') p.status = 'prep'; });
+      updatePrepReadyTimestamp(card);
       pushToast({ title: '세안 확인 → 준비중', body: `#${card.chartNo} ${card.name}님이 준비중으로 이동했습니다.`, kind: 'info', soundChannel: 'prep' });
       render();
       break;
+    case 'cleanse-and-anesthesia': {
+      if (!card || !getRoleCaps(state).canOperatePrep) break;
+      const dur = Number(el.dataset.min) || state.settings.defaultAnesthesiaMin;
+      card.prepChecks.cleansed = true;
+      card.timestamps.cleansedMin = card.timestamps.cleansedMin ?? state.simMinutes;
+      card.timestamps.prepStartMin = card.timestamps.prepStartMin ?? state.simMinutes;
+      card.stage = 'active';
+      card.anesthesia = {
+        active: true,
+        durationMin: dur,
+        startMin: state.simMinutes,
+        endPointMin: null,
+        expiredAlerted: false,
+        area: card.anesthesia?.area || '',
+        injection: Boolean(card.anesthesia?.injection),
+      };
+      activeProcs(card).forEach((p) => {
+        if (p.status === 'unprepared' || p.status === 'prep') p.status = 'anesthesia';
+      });
+      updatePrepReadyTimestamp(card);
+      pushToast({
+        title: `세안 확인 + 마취 ${dur}분 시작`,
+        body: `#${card.chartNo} ${card.name} — 명시적 합산 버튼으로 세안 확인과 마취 타이머가 동시 시작되었습니다.`,
+        kind: 'info',
+        soundChannel: 'prep',
+      });
+      render();
+      break;
+    }
     case 'toggle-prep-check':
       if (!card) break;
       card.prepChecks[el.dataset.key] = !card.prepChecks[el.dataset.key];
@@ -1649,6 +2300,15 @@ document.addEventListener('click', (e) => {
     case 'toggle-aftercare-check':
       if (!card) break;
       card.aftercareChecks[el.dataset.key] = !card.aftercareChecks[el.dataset.key];
+      if (el.dataset.key === 'soothing') {
+        if (card.aftercareChecks.soothing && state.settings.autoLinkAftercareStart !== false && card.timestamps.aftercareStartMin == null) {
+          card.timestamps.aftercareStartMin = state.simMinutes;
+          card.timestamps.aftercareAutoStarted = true;
+        } else if (!card.aftercareChecks.soothing && card.timestamps.aftercareAutoStarted) {
+          card.timestamps.aftercareStartMin = null;
+          card.timestamps.aftercareAutoStarted = false;
+        }
+      }
       if (el.dataset.key === 'payment' && card.aftercareChecks.payment) {
         card.postPayPending = false;
       }
@@ -1875,6 +2535,7 @@ document.addEventListener('click', (e) => {
       proc.calledMin = state.simMinutes;
       proc.holdUrgent = false;
       proc.returnedFromWaiting = false;
+      syncMobileDeviceRoom(proc.catalogId, loc);
       card.timestamps.calledMin = state.simMinutes;
       const desigDoc = getDoctorById(state.doctors, card.designatedDoctorId);
       const notifyMe = !state.currentDoctorId || !desigDoc || desigDoc.id === state.currentDoctorId;
@@ -1909,11 +2570,14 @@ document.addEventListener('click', (e) => {
       if (!card.designatedDoctorId && card.lastDoctorId) {
         card.designatedDoctorId = card.lastDoctorId;
       }
+      const bundleCallId = targets.length > 1 ? `bc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` : '';
       for (const p of targets) {
         p.status = 'waiting';
         p.calledMin = state.simMinutes;
+        p.bundleCallId = bundleCallId;
         p.holdUrgent = false;
         p.returnedFromWaiting = false;
+        syncMobileDeviceRoom(p.catalogId, loc);
       }
       card.timestamps.calledMin = state.simMinutes;
       const desigDoc = getDoctorById(state.doctors, card.designatedDoctorId);
@@ -1994,9 +2658,34 @@ document.addEventListener('click', (e) => {
         pushToast({ title: '시술 선택 필요', body: '시작할 시술을 1개 이상 체크해 주세요.', kind: 'info' });
         break;
       }
-      const docId = waitingProcs.find((p) => p.doctorId)?.doctorId || card.designatedDoctorId || '';
+      const btnDocId = el.dataset.docId || '';
+      const docId = btnDocId || waitingProcs.find((p) => p.doctorId)?.doctorId || (getRoleCaps(state).isDoctor ? state.currentDoctorId : '') || '';
       if (!docId) break;
       attemptStartBundle(card, uids, docId);
+      break;
+    }
+    case 'undo-start-bundle': {
+      const toastObj = state.alerts.find((a) => a.id === el.dataset.toastId);
+      const payload = toastObj?.undoPayload;
+      if (payload) {
+        const c = state.cards.find((x) => x.id === payload.cardId);
+        if (c) {
+          for (const uid of payload.uids || []) {
+            const p = c.procedures.find((x) => x.uid === uid);
+            if (p && p.status === 'in_progress') {
+              p.status = 'waiting';
+              p.startMin = null;
+              p.bundleStartId = '';
+              p.doctorId = '';
+            }
+          }
+          if (state.briefing?.cardId === c.id) state.briefing.dismissed = true;
+          state.ui.activeStage = 'waiting';
+          appendAuditLog(state, '시술 시작 취소', `#${c.chartNo} ${c.name} → 시술대기 복귀`);
+        }
+      }
+      state.alerts = state.alerts.filter((a) => a.id !== el.dataset.toastId);
+      render();
       break;
     }
     case 'start-proc': {
@@ -2193,6 +2882,12 @@ document.addEventListener('click', (e) => {
       card.timestamps.allProcEndMin = null;
       card.timestamps.procEndMin = null;
       card.timestamps.aftercareStartMin = null;
+      card.timestamps.aftercareAutoStarted = false;
+      card.aftercareChecks = { soothing: false, prescription: false, payment: false, smsSent: false };
+      if (card.sedation?.dischargeApprovedBy) {
+        card.sedation.dischargeApprovedBy = '';
+        card.sedation.dischargeApprovedAt = '';
+      }
       state.ui.activeStage = tgt;
       const tgtLabel = tgt === 'prep' ? '준비중' : tgt === 'waiting' ? '시술대기' : '진행중';
       appendAuditLog(state, '시술 완료 취소', `#${card.chartNo} ${card.name} · ${proc.name} → ${tgtLabel}`);
@@ -2256,13 +2951,18 @@ document.addEventListener('click', (e) => {
         if (checkedUids.has(p.uid)) {
           p.status = 'completed';
           p.endMin = state.simMinutes;
+          p.deviceState = '';
+          returnMobileDeviceIfConfigured(p.catalogId);
           card.lastDoctorId = p.doctorId || state.currentDoctorId || card.lastDoctorId;
         }
       }
+      card.chartStatus = 'pending';
+      card.chartDoctorId = state.currentDoctorId || card.lastDoctorId || '';
+      state.ui.workpadCardId = card.id;
       syncCardStageAfterProcChange(card, state.simMinutes);
       pushToast({
-        title: '원장 시술 완료',
-        body: `#${card.chartNo} ${card.name} (${hasUnfinishedProcs(card) ? '남은 시술 확인' : '후관리 인계 완료'})`,
+        title: '시술 완료 · 후관리 인계',
+        body: `#${card.chartNo} ${card.name} — 직원에 인계되었으며 차팅창은 그대로 유지됩니다.`,
         kind: 'info',
         soundChannel: beforeStage !== 'aftercare' && card.stage === 'aftercare' ? 'aftercare' : null,
       });
@@ -2270,6 +2970,75 @@ document.addEventListener('click', (e) => {
       render();
       break;
     }
+    case 'finish-workpad-charting': {
+      if (!card) break;
+      const hadRx = card.prescriptionStatus === 'needed';
+      card.chartStatus = 'done';
+      if (hadRx) {
+        card.prescriptionStatus = 'entered';
+        card.rxOverride = null;
+        appendAuditLog(state, '원장 처방·차팅 완료', `#${card.chartNo} ${card.name} 처방 입력 완료`);
+        pushToast({
+          title: '처방 입력 완료 · 데스크 전달',
+          body: `#${card.chartNo} ${card.name} — 데스크에 처방전 전달·수납 확인이 요청되었습니다.`,
+          kind: 'info',
+          soundChannel: 'aftercare',
+        });
+      }
+      if (state.ui.workpadCardId === card.id) state.ui.workpadCardId = '';
+      render();
+      break;
+    }
+    case 'toggle-workpad-card': {
+      if (!card) break;
+      const docId = state.currentDoctorId;
+      const fallbackActive = docId
+        ? state.cards.find((c) => c.stage === 'active' && activeProcs(c).some((p) => p.status === 'in_progress' && p.doctorId === docId))
+        : null;
+      const currentOpen = state.ui.workpadCardId || (fallbackActive ? fallbackActive.id : '');
+      state.ui.workpadCardId = currentOpen === card.id ? '__none__' : card.id;
+      render();
+      break;
+    }
+    case 'fold-workpad-card':
+      state.ui.workpadCardId = '__none__';
+      render();
+      break;
+    case 'open-workpad-card':
+      if (!card) break;
+      state.ui.workpadCardId = card.id;
+      state.ui.centerPanelMode = 'workpad';
+      state.ui.regCollapsed = false;
+      render();
+      break;
+    case 'toggle-deferred-queue':
+      state.ui.deferredQueueExpanded = !state.ui.deferredQueueExpanded;
+      render();
+      break;
+    case 'toggle-today-done':
+      state.ui.todayDoneExpanded = !state.ui.todayDoneExpanded;
+      render();
+      break;
+    case 'mark-chart-done-quick':
+      if (!card) break;
+      card.chartStatus = 'done';
+      render();
+      break;
+    case 'clear-alert-history':
+      state.alertHistory = [];
+      state.ui.alertInboxUnread = 0;
+      openAlertInboxModal();
+      render();
+      break;
+    case 'inbox-jump-card':
+      closeModal();
+      if (card) {
+        state.page = 'ops';
+        state.ui.boardViewMode = 'list';
+        state.ui.activeStage = card.stage === 'active' ? (activeProcs(card).some((p) => p.status === 'waiting') ? 'waiting' : 'prep') : card.stage;
+      }
+      render();
+      break;
     case 'dismiss-briefing':
       if (state.briefing) state.briefing.dismissed = true;
       render();
@@ -2296,7 +3065,9 @@ document.addEventListener('click', (e) => {
     case 'mark-rx-entered':
       if (!card) break;
       card.prescriptionStatus = 'entered';
+      card.chartStatus = 'done';
       card.rxOverride = null;
+      if (state.ui.workpadCardId === card.id) state.ui.workpadCardId = '';
       appendAuditLog(state, '원장 처방 입력', `#${card.chartNo} ${card.name} 처방 입력 완료`);
       pushToast({ title: '원장 처방 입력 완료', body: `#${card.chartNo} ${card.name} — 데스크에 처방전 전달·수납 알림이 전송되었습니다.`, kind: 'info', soundChannel: 'aftercare' });
       render();
@@ -2803,12 +3574,16 @@ document.addEventListener('click', (e) => {
     case 'start-aftercare':
       if (!card) break;
       card.timestamps.aftercareStartMin = state.simMinutes;
+      card.timestamps.aftercareAutoStarted = false;
       pushToast({ title: '후관리 시작 기록', body: `#${card.chartNo} ${card.name}님 후관리 인계가 시작되었습니다.`, kind: 'info' });
       render();
       break;
     case 'complete-checkout': {
       if (!card) break;
       const ac = card.aftercareChecks || {};
+      const unsettledDisps = getCardDispositions(card).filter((p) => !p.deskSettled);
+      const sedSafe = getSedationSafetyStatus(card, state.simMinutes);
+      const needsSedationSafety = sedSafe.active && !sedSafe.dischargeComplete;
       if (
         hasUnfinishedProcs(card) ||
         card.prescriptionStatus === 'needed' ||
@@ -2816,16 +3591,24 @@ document.addEventListener('click', (e) => {
         card.postPayPending ||
         !ac.soothing ||
         !ac.payment ||
-        !ac.smsSent
+        !ac.smsSent ||
+        unsettledDisps.length > 0 ||
+        needsSedationSafety
       ) {
-        pushToast({ title: '귀가 체크 미완료', body: '진정·마무리, 수납 확인, 주의사항 문자 3개와 처방 잠금을 모두 완료해 주세요.', kind: 'danger' });
+        const extra = [];
+        if (unsettledDisps.length > 0) extra.push('이월·환불 데스크 확인');
+        if (needsSedationSafety) extra.push(`수면 안전(${sedSafe.missing.join(', ')})`);
+        pushToast({
+          title: '귀가 체크 미완료',
+          body: `진정·마무리, 수납 확인, 주의사항 문자, 처방 잠금${extra.length ? `, ${extra.join(', ')}` : ''}을 모두 완료해 주세요.`,
+          kind: 'danger',
+        });
         break;
       }
       if (card.timestamps.aftercareStartMin == null) card.timestamps.aftercareStartMin = state.simMinutes;
       card.timestamps.completedMin = state.simMinutes;
       card.stage = 'completed';
-      state.ui.activeStage = 'completed';
-      playSound('completed', state.settings);
+      pushToast({ title: '최종 귀가 완료', body: `#${card.chartNo} ${card.name} 고객이 완료 처리되었습니다.`, kind: 'info', soundChannel: 'completed' });
       render();
       break;
     }
@@ -2837,7 +3620,7 @@ document.addEventListener('click', (e) => {
     case 'restore-card':
       if (!card) break;
       card.stage = 'desk';
-      state.ui.activeStage = 'desk';
+      pushToast({ title: '업무방으로 복구됨', body: `#${card.chartNo} ${card.name} 고객이 업무방으로 복구되었습니다.`, kind: 'info' });
       render();
       break;
     case 'delete-card':
@@ -3638,6 +4421,33 @@ document.addEventListener('click', (e) => {
       pushToast({ title: '월별 백업 JSON 내보내기 완료', body: `누적 ${(state.dailyArchives || []).length}일 로데이터가 저장되었습니다.`, kind: 'info' });
       break;
     }
+    case 'export-dashboard-summary-json': {
+      if (!state.isAdmin) break;
+      const targetDate = state.ui.recordDate || state.liveDate || '2026-12-29';
+      const summary = buildDashboardDailySummary(state, targetDate);
+      if (!summary) {
+        pushToast({
+          title: '선택일 마감 데이터 없음',
+          body: `${targetDate}의 일일 마감 아카이브가 없어 요약을 추출할 수 없습니다.`,
+          kind: 'danger',
+        });
+        break;
+      }
+      const blob = new Blob([JSON.stringify(summary, null, 2)], { type: 'application/json;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `clinic-ops-dashboard-daily-${summary.date}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      appendAuditLog(state, '경영 대시보드 일일 요약 추출', `${summary.date} (키 ${summary.idempotencyKey} · 비식별 통계)`);
+      pushToast({
+        title: '경영 대시보드 일일 요약 JSON 추출 완료',
+        body: `${summary.date} 비식별 통계(${summary.idempotencyKey}) — 환자 성함·차트번호·차팅 메모 미포함`,
+        kind: 'info',
+      });
+      break;
+    }
     case 'reset-demo-data':
       if (window.confirm('프로토타입 데모 데이터를 초기 상태로 되돌릴까요?')) {
         state = resetState();
@@ -3737,6 +4547,7 @@ document.addEventListener('change', (e) => {
     state.ui.manualRoleTab = '';
     state.ui.manualFocusMode = false;
     state.ui.pinLocked = false;
+    state.ui.workpadCardId = '';
     state.ui.selectedManualId = state.manualsByRole?.[p.role]?.items?.[0]?.id || '';
     if (!p.admin && state.ui.settingsTab === 'master') state.ui.settingsTab = 'policy';
     if (p.admin || p.docId) state.ui.recordTab = 'points';
@@ -3758,6 +4569,17 @@ document.addEventListener('change', (e) => {
     if (state.isAdmin) {
       state.ui.manualRoleTab = el.value;
       state.ui.selectedManualId = state.manualsByRole?.[el.value]?.items?.[0]?.id || '';
+      render();
+    }
+    return;
+  }
+  if (el.dataset.action === 'change-card-waiting-doc') {
+    const c = state.cards.find((x) => x.id === el.dataset.cardId);
+    if (c) {
+      const nextId = el.value || (getRoleCaps(state).isDoctor ? state.currentDoctorId : '');
+      for (const p of activeProcs(c)) {
+        if (p.status === 'waiting') p.doctorId = el.value ? nextId : '';
+      }
       render();
     }
     return;
@@ -3790,11 +4612,11 @@ document.addEventListener('change', (e) => {
       const otherDoc = btn.dataset.otherDoc === '1';
       const proxy = btn.dataset.proxy === '1';
       btn.disabled = cnt === 0 || !docName || isOfflineLocked(state);
-      if (cnt === 0) btn.textContent = '시작할 시술을 선택하세요';
-      else if (blocked) btn.textContent = `${docName} 점심 복귀 후 시작 (${cnt}건)`;
-      else if (proxy) btn.textContent = `대리 시술 시작 (${docName} · ${cnt}건)`;
-      else if (otherDoc) btn.textContent = `타 원장(${docName}) 지정 · 대신 시작 (${cnt}건)`;
-      else btn.textContent = cnt === 1 ? '선택 시술 시작 (1건)' : `선택 시술 묶음 시작 (${cnt}건)`;
+      if (cnt === 0) btn.textContent = '시술 선택';
+      else if (blocked) btn.textContent = `${docName} 복귀·시작 (${cnt})`;
+      else if (proxy) btn.textContent = `${docName} 대리 시작 (${cnt})`;
+      else if (otherDoc) btn.textContent = `${docName}로 시작 (${cnt}건)`;
+      else btn.textContent = cnt === 1 ? `${docName}로 시작` : `${docName}로 시작 (${cnt}건)`;
     }
     return;
   }
@@ -3848,9 +4670,57 @@ document.addEventListener('change', (e) => {
     openModal(renderAddProcModalContent());
     return;
   }
+  if (el.dataset.action === 'assign-consult-room') {
+    const c = state.cards.find((x) => x.id === el.dataset.cardId);
+    if (c) {
+      c.consultRoom = el.value || '';
+      if (c.consultRoom) {
+        if (!c.timestamps.consultStartMin) c.timestamps.consultStartMin = state.simMinutes;
+        if (!c.counselorName) c.counselorName = state.currentRole === '상담실장' ? state.currentUserName : '실장 1';
+      }
+      render();
+    }
+    return;
+  }
   if (el.dataset.action === 'change-room-zone') {
     const r = state.rooms.find((x) => x.id === el.dataset.roomId);
     if (r) { r.zone = el.value; render(); }
+    return;
+  }
+  if (el.dataset.action === 'admin-device-mobility') {
+    if (!state.isAdmin) return;
+    const dev = (state.devices || []).find((d) => d.id === el.dataset.deviceId);
+    if (dev) {
+      dev.mobility = el.value === 'mobile' ? 'mobile' : 'fixed';
+      if (dev.mobility === 'fixed') dev.roomId = dev.homeLocation || dev.roomId;
+      appendAuditLog(state, '기기 구분 변경', `${dev.name} → ${dev.mobility === 'mobile' ? '이동식' : '고정'}`);
+      render();
+    }
+    return;
+  }
+  if (el.dataset.action === 'admin-device-home-select' || el.dataset.action === 'admin-device-home-input') {
+    if (!state.isAdmin) return;
+    const dev = (state.devices || []).find((d) => d.id === el.dataset.deviceId);
+    const val = (el.value || '').trim();
+    if (dev && val) {
+      dev.homeLocation = val;
+      if (dev.mobility !== 'mobile' || (dev.returnPolicy || 'return_home') === 'return_home') {
+        dev.roomId = val;
+      }
+      appendAuditLog(state, '기기 기본 거치 변경', `${dev.name} → ${val}`);
+      render();
+    }
+    return;
+  }
+  if (el.dataset.action === 'admin-device-return-policy') {
+    if (!state.isAdmin) return;
+    const dev = (state.devices || []).find((d) => d.id === el.dataset.deviceId);
+    if (dev) {
+      dev.returnPolicy = el.value === 'stay_last' ? 'stay_last' : 'return_home';
+      if (dev.returnPolicy === 'return_home') dev.roomId = dev.homeLocation || dev.roomId;
+      appendAuditLog(state, '기기 반납 정책 변경', `${dev.name} → ${dev.returnPolicy === 'stay_last' ? '마지막 방 유지' : '기본 위치 복귀'}`);
+      render();
+    }
     return;
   }
   if (el.dataset.action === 'auto-calc-lunch-end') {
@@ -3904,6 +4774,25 @@ document.addEventListener('change', (e) => {
   if (el.dataset.action === 'toggle-floor-arrows') { state.ui.showFloorArrows = el.checked; render(); return; }
   if (el.dataset.action === 'toggle-reception-flow') { state.settings.includeReceptionFlow = el.checked; render(); return; }
   if (el.dataset.action === 'toggle-holiday-mode') { state.settings.isHolidayToday = el.checked; render(); return; }
+  if (el.dataset.settingBool) {
+    const key = el.dataset.settingBool;
+    if (!['enableSedation', 'showCombinedCleanseAnestBtn', 'autoLinkAftercareStart'].includes(key)) return;
+    if (isOfflineLocked(state)) {
+      el.checked = Boolean(state.settings[key]);
+      pushToast({ title: '오프라인 상태 — 설정 잠금', body: '네트워크 연결 복구 후 운영 설정을 변경해 주세요.', kind: 'danger' });
+      return;
+    }
+    if (key === 'enableSedation' && !state.isAdmin) {
+      el.checked = Boolean(state.settings.enableSedation);
+      return;
+    }
+    state.settings[key] = el.checked;
+    if (key === 'enableSedation') {
+      appendAuditLog(state, '수면마취 설정 변경', el.checked ? 'ON (신규 등록·프로토콜 활성)' : 'OFF (신규 등록 숨김 · 기존 수면 환자 유지)');
+    }
+    render();
+    return;
+  }
   if (el.dataset.action === 'record-date') { state.ui.recordDate = el.value; render(); return; }
   if (el.dataset.setting) {
     const key = el.dataset.setting;
@@ -3931,7 +4820,10 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     const cid = e.target.dataset.commentCardId;
     const c = state.cards.find((x) => x.id === cid);
-    if (c && !isOfflineLocked(state)) addCommentToCard(c, e.target.value);
+    if (c && !isOfflineLocked(state) && (e.target.value || '').trim()) {
+      state.ui.openCommentCardId = '';
+      addCommentToCard(c, e.target.value);
+    }
   }
   if (e.key === 'Escape') closeModal();
 });
@@ -3964,6 +4856,8 @@ document.getElementById('btn-jump-rx')?.addEventListener('click', () => {
   state.ui.centerPanelMode = 'workpad';
   state.ui.regCollapsed = false;
   if (state.briefing) state.briefing.dismissed = true;
+  const urgent = state.cards.find((c) => isRxUrgentBlocker(c) && (!state.currentDoctorId || !c.prescriptionDoctorId || c.prescriptionDoctorId === state.currentDoctorId));
+  if (urgent) state.ui.workpadCardId = urgent.id;
   render();
   document.getElementById('rx-queue-section')?.scrollIntoView({ behavior: 'smooth' });
 });
@@ -3971,6 +4865,9 @@ document.getElementById('btn-open-consult-queue')?.addEventListener('click', () 
   openConsultQueueModal();
 });
 
+document.getElementById('btn-open-alert-inbox')?.addEventListener('click', () => {
+  openAlertInboxModal();
+});
 document.getElementById('btn-sim-offline')?.addEventListener('click', () => {
   state.ui.simOffline = !state.ui.simOffline;
   if (!state.ui.simOffline) state.lastSyncMin = state.simMinutes;
@@ -3988,6 +4885,12 @@ window.addEventListener('online', () => {
 window.addEventListener('offline', () => {
   render();
 });
+window.addEventListener('storage', (e) => {
+  if (IS_TV_MODE && e.key === STORAGE_KEY) {
+    state = loadState();
+    render();
+  }
+});
 
 async function checkForUpdate() {
   try {
@@ -4001,7 +4904,7 @@ async function checkForUpdate() {
     // ignore offline
   }
 }
-const APP_FILES = ['./', './index.html', './styles.css?v=2.5.0', './manifest.webmanifest', ...['app', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.5.0`)];
+const APP_FILES = ['./', './index.html', './styles.css?v=2.6.12', './manifest.webmanifest', ...['app', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.6.12`)];
 document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
   e.currentTarget.disabled = true;
   await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));
