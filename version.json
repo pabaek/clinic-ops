@@ -1,5 +1,5 @@
 {
-  "version": "v3.1.1",
+  "version": "v3.1.2",
   "updatedAt": "2026-12-31",
-  "notes": "v3.1.1: 실운영 로그인 화면에 '체험판(견본) 둘러보기(?mode=demo)' 버튼 및 체험판→실운영 서버 전환 링크 추가"
+  "notes": "v3.1.2: 실운영 로그인 화면 진입 시 로컬 저장소(localStorage)에 firebase_live 상태가 덮어써져 ?mode=demo 체험판이 안 열리던 버그 수정"
 }

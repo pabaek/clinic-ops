@@ -1,10 +1,10 @@
 // 클리닉 플로우 — 인증 · 계정 · 권한(RBAC) 액션 모듈 (v3.0.0)
 // app.js에서 분리된 독립 도메인 핸들러 (authAdapter 호출 전담)
 
-import { ROLE_CHAT_BG } from './data.js?v=3.1.1';
-import { getActiveAuthAdapter, getCategoryMeta, getLoggedInAccount } from './auth.js?v=3.1.1';
-import { appendAuditLog, getRoleCaps, syncStateFromAccount } from './state.js?v=3.1.1';
-import { renderAccountFormModalHtml } from './ui-pages.js?v=3.1.1';
+import { ROLE_CHAT_BG } from './data.js?v=3.1.2';
+import { getActiveAuthAdapter, getCategoryMeta, getLoggedInAccount } from './auth.js?v=3.1.2';
+import { appendAuditLog, getRoleCaps, syncStateFromAccount } from './state.js?v=3.1.2';
+import { renderAccountFormModalHtml } from './ui-pages.js?v=3.1.2';
 
 function esc(str) {
   return String(str ?? '')

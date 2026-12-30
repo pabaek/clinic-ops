@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=3.1.1';
+import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=3.1.2';
 import {
   ACCOUNT_CATEGORIES,
   PERMISSION_ITEMS,
@@ -6,7 +6,7 @@ import {
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=3.1.1';
+} from './auth.js?v=3.1.2';
 import {
   APP_VERSION,
   RX_STATUS_LABELS,
@@ -31,7 +31,7 @@ import {
   getZoneFlowAndLoad,
   isOfflineLocked,
   maskPatientName,
-} from './state.js?v=3.1.1';
+} from './state.js?v=3.1.2';
 
 function esc(str) {
   return String(str ?? '')

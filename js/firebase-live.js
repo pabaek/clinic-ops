@@ -2,7 +2,7 @@
 // careflow-ops.web.app / careflow-ops.firebaseapp.com 또는 ?mode=live 에서만 자동 활성화
 // GitHub Pages 공개 체험판 및 Playwright 로컬 E2E는 기존 localAuthAdapter/localStoreAdapter 유지
 
-import { DOC_DOMAINS, extractDomainPayload } from './store.js?v=3.1.1';
+import { DOC_DOMAINS, extractDomainPayload } from './store.js?v=3.1.2';
 
 export const FIREBASE_CONFIG = {
   projectId: 'careflow-ops',

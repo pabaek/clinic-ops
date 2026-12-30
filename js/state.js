@@ -17,16 +17,16 @@ import {
   createInitialManualsByRole,
   createInitialPersonalData,
   generateMonthDays,
-} from './data.js?v=3.1.1';
+} from './data.js?v=3.1.2';
 import {
   createInitialAuthState,
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=3.1.1';
-import { DOC_DOMAINS, activeStoreAdapter } from './store.js?v=3.1.1';
+} from './auth.js?v=3.1.2';
+import { DOC_DOMAINS, activeStoreAdapter } from './store.js?v=3.1.2';
 
-export const APP_VERSION = 'v3.1.1';
+export const APP_VERSION = 'v3.1.2';
 export const STORAGE_KEY = 'clinic-ops:state:v2_6';
 const LEGACY_STORAGE_KEYS = ['clinic-ops:state:v2_5', 'clinic-ops:state:v2_4', 'clinic-ops:state:v2_3'];
 
@@ -2063,7 +2063,11 @@ export function loadState() {
     if (!raw) {
       const fresh = createFreshState();
       const { state: hydratedState, hydrated } = activeStoreAdapter.hydrateFromDomainDocs(fresh);
-      return hydrated ? hydratedState : fresh;
+      const out = hydrated ? hydratedState : fresh;
+      if (out.auth?.adapter === 'firebase_live' || !Array.isArray(out.auth?.accounts) || out.auth.accounts.length === 0) {
+        out.auth = createInitialAuthState();
+      }
+      return out;
     }
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.cards)) {
@@ -2112,6 +2116,10 @@ export function loadState() {
       if (!dev.shortName) dev.shortName = seed?.shortName || dev.name.split(' ')[0];
     }
     activeStoreAdapter.hydrateFromDomainDocs(merged);
+    // 실운영(firebase_live) 인증 상태가 로컬 저장소에 남아 데모 모드를 덮어쓰는 것 방지
+    if (merged.auth?.adapter === 'firebase_live' || !Array.isArray(merged.auth?.accounts) || merged.auth.accounts.length === 0) {
+      merged.auth = createInitialAuthState();
+    }
     if (migratedFrom || schemaUpgraded) {
       saveState(merged);
     }
