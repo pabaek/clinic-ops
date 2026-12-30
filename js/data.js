@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS = {
   enableSedation: false,          // 수면마취 기능 ON/OFF (기본 OFF · OFF 시 신규 등록 및 수면 UI 숨김, 진행중 수면 환자만 안전 유지)
   autoLinkAftercareStart: true,   // 진정·마무리 첫 클릭 시 후관리 시작 시각 자동 기록
   showCombinedCleanseAnestBtn: true, // 세안 확인 + 마취 시작 통합 버튼 표시
+  maskTvPatientNames: true,       // TV 현황판 고객명 마스킹 (김*수) 기본 ON
   chartMemoRetentionDays: 30,     // 차팅 메모 보관 기간 (7 | 30 | 90 | 0=수동)
   congestionQueueMinCount: 2,     // 구간 적체 병목 판정 최소 동시 대기 인원(명)
   loadWindowMin: 10,              // 예측 포화도 시간창(분) — 10/30/60 (공식 추후 확정 예정)

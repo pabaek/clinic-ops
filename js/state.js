@@ -17,15 +17,15 @@ import {
   createInitialManualsByRole,
   createInitialPersonalData,
   generateMonthDays,
-} from './data.js?v=2.8.3';
+} from './data.js?v=2.9.0';
 import {
   createInitialAuthState,
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=2.8.3';
+} from './auth.js?v=2.9.0';
 
-export const APP_VERSION = 'v2.8.3';
+export const APP_VERSION = 'v2.9.0';
 export const STORAGE_KEY = 'clinic-ops:state:v2_6';
 const LEGACY_STORAGE_KEYS = ['clinic-ops:state:v2_5', 'clinic-ops:state:v2_4', 'clinic-ops:state:v2_3'];
 
@@ -992,6 +992,34 @@ export function searchCatalogOptions(catalog, query = '', categoryFilter = '', l
     }
   }
   return { items: matched.slice(0, limit), totalCount: matched.length };
+}
+
+export function maskPatientName(name, enabled = true) {
+  const s = String(name || '').trim();
+  if (!enabled || !s) return s;
+  if (/^고객\s*\d+/.test(s)) return s;
+  if (s.length === 2) return `${s[0]}*`;
+  if (s.length >= 3) return `${s[0]}${'*'.repeat(s.length - 2)}${s[s.length - 1]}`;
+  return s;
+}
+
+export function getHeaderLiveSummary(state) {
+  const active = (state.cards || []).filter((c) => c.stage === 'active' || c.stage === 'desk' || c.stage === 'reception');
+  const waitingCount = active.filter((c) => activeProcs(c).some((p) => p.status === 'waiting')).length;
+  let delayedCount = 0;
+  let unassignedCount = 0;
+  for (const c of active) {
+    const outRisk = getOuttimeRisk(c, state.simMinutes, state.settings);
+    const callDelay = getCardCallDelayMin(c, state.simMinutes);
+    const an = getAnesthesiaStatus(c, state.simMinutes);
+    if (outRisk.level === 'danger' || (callDelay != null && callDelay >= state.settings.slaCallToStartMin) || an.state === 'expired') {
+      delayedCount += 1;
+    }
+    if (c.stage === 'active' && !getCardLocation(c)) unassignedCount += 1;
+  }
+  const devStats = getDeviceQueueStats(state);
+  const conflictCount = devStats.filter((d) => d.hasConflict).length;
+  return { waitingCount, delayedCount, unassignedCount, conflictCount };
 }
 
 export function getQuickOuttimePresets(simMinutes = 810) {
@@ -2009,6 +2037,7 @@ export function createFreshState() {
       simOffline: false,
       settingsTab: 'policy',
       hideCompletedEsthetic: false,
+      mobileTab: 'board',
     },
     auth: createInitialAuthState(),
     alerts: [],

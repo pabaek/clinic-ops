@@ -7,7 +7,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" />
-  <link rel="stylesheet" href="./styles.css?v=2.8.3" />
+  <link rel="stylesheet" href="./styles.css?v=2.9.0" />
 </head>
 <body>
   <div id="update-banner" class="update-banner hidden" role="status" aria-live="polite">
@@ -31,14 +31,16 @@
       <div class="brand-meta">
         <div class="brand-title">
           <span>클리닉 플로우</span>
-          <span class="version-pill" id="app-version">v2.8.3</span>
+          <span class="version-pill" id="app-version">v2.9.0</span>
         </div>
         <div class="brand-sub">시술 운영 · 병목 관제 <span class="sim-clock" id="sim-clock">13:30</span></div>
       </div>
     </div>
 
     <div class="header-center">
-      <div class="sim-controls" title="계정 · 시뮬레이션 제어">
+      <div id="header-live-strip" class="header-live-strip" aria-label="실시간 병목 요약"></div>
+
+      <div class="sim-controls" title="계정 · 알림 · 테스트">
         <span id="auth-account-pill" class="auth-account-pill" title="현재 로그인 계정">대표원장</span>
         <button id="btn-auth-logout" class="btn btn-ghost btn-xs" data-action="auth-logout" title="로그아웃 또는 다른 계정으로 로그인">로그아웃</button>
         <label class="role-sim-label" id="role-sim-wrap">
@@ -53,20 +55,31 @@
             <option value="esthetic">관리팀 (관리 1)</option>
           </select>
         </label>
-        <button id="btn-time-plus5" class="btn btn-ghost btn-xs" title="전체 타이머를 5분 앞당깁니다">+5분</button>
-        <button id="btn-trigger-expiry" class="btn btn-ghost btn-xs" title="마취 만료 알림 테스트">마취만료</button>
-        <button id="btn-sim-offline" class="btn btn-ghost btn-xs" title="통신 단선 시 버튼 잠금 테스트">오프라인</button>
-        <button id="btn-open-alert-inbox" class="btn btn-ghost btn-xs bell-btn" title="최근 알림함 열기">🔔 <span id="alert-inbox-badge" class="bell-badge hidden num">0</span></button>
-      </div>
 
-      <div class="sound-bar" aria-label="단계별 알림음 선택">
-        <span class="sound-bar-label">알림음</span>
-        <button class="sound-chip" data-sound="desk" title="업무방 알림음">업무방 <span class="sound-state">ON</span></button>
-        <button class="sound-chip" data-sound="prep" title="준비중·마취완료 알림음">준비중 <span class="sound-state">ON</span></button>
-        <button class="sound-chip" data-sound="waiting" title="시술대기 원장 콜 알림음">시술대기 <span class="sound-state">ON</span></button>
-        <button class="sound-chip" data-sound="in_progress" title="진행중 전환 알림음">진행중 <span class="sound-state">OFF</span></button>
-        <button class="sound-chip" data-sound="aftercare" title="후관리 인계 알림음">후관리 <span class="sound-state">ON</span></button>
-        <button class="sound-chip" data-sound="completed" title="완료 처리 알림음">완료 <span class="sound-state">OFF</span></button>
+        <details class="header-popover" id="sound-popover">
+          <summary class="btn btn-ghost btn-xs">🔊 알림음 <span id="sound-popover-count" class="num">4/6</span></summary>
+          <div class="header-popover-menu">
+            <div class="header-popover-title">단계별 알림음 설정</div>
+            <button class="sound-chip" data-sound="desk" title="업무방 알림음">업무방 <span class="sound-state">ON</span></button>
+            <button class="sound-chip" data-sound="prep" title="준비중·마취완료 알림음">준비중 <span class="sound-state">ON</span></button>
+            <button class="sound-chip" data-sound="waiting" title="시술대기 원장 콜 알림음">시술대기 <span class="sound-state">ON</span></button>
+            <button class="sound-chip" data-sound="in_progress" title="진행중 전환 알림음">진행중 <span class="sound-state">OFF</span></button>
+            <button class="sound-chip" data-sound="aftercare" title="후관리 인계 알림음">후관리 <span class="sound-state">ON</span></button>
+            <button class="sound-chip" data-sound="completed" title="완료 처리 알림음">완료 <span class="sound-state">OFF</span></button>
+          </div>
+        </details>
+
+        <details class="header-popover" id="sim-popover">
+          <summary class="btn btn-ghost btn-xs">🧪 테스트</summary>
+          <div class="header-popover-menu">
+            <div class="header-popover-title">체험판 시뮬레이션</div>
+            <button id="btn-time-plus5" class="btn btn-xs" title="전체 타이머를 5분 앞당깁니다">+5분 시간 진행</button>
+            <button id="btn-trigger-expiry" class="btn btn-xs" title="마취 만료 알림 테스트">마취 만료 테스트</button>
+            <button id="btn-sim-offline" class="btn btn-xs" title="통신 단선 시 버튼 잠금 테스트">오프라인 전환</button>
+          </div>
+        </details>
+
+        <button id="btn-open-alert-inbox" class="btn btn-ghost btn-xs bell-btn" title="최근 알림함 열기">🔔 <span id="alert-inbox-badge" class="bell-badge hidden num">0</span></button>
       </div>
     </div>
 
@@ -101,11 +114,19 @@
   <!-- Main Workspace Root -->
   <main id="app-main" class="app-main"></main>
 
+  <!-- Mobile / Tablet 1-Column Bottom Nav (<= 960px) -->
+  <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="모바일 하단 메뉴">
+    <button class="mob-nav-btn active" data-action="mobile-nav" data-mob-tab="board">📋 보드</button>
+    <button class="mob-nav-btn" data-action="mobile-nav" data-mob-tab="chat">💬 채팅</button>
+    <button class="mob-nav-btn" data-action="mobile-nav" data-mob-tab="rooms">🗺 도면</button>
+    <button class="mob-nav-btn" data-action="mobile-nav" data-mob-tab="leave">👤 내 정보</button>
+  </nav>
+
   <!-- Generic Modal Host -->
   <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div id="modal-dialog" class="modal-dialog"></div>
   </div>
 
-  <script type="module" src="./js/app.js?v=2.8.3"></script>
+  <script type="module" src="./js/app.js?v=2.9.0"></script>
 </body>
 </html>

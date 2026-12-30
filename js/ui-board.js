@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.8.3';
+import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.9.0';
 import {
   CUSTOM_KINDS,
   PROC_STATUS_LABELS,
@@ -33,8 +33,8 @@ import {
   isRxUrgentBlocker,
   parseSmartTimeInput,
   searchCatalogOptions,
-} from './state.js?v=2.8.3';
-import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.8.3';
+} from './state.js?v=2.9.0';
+import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.9.0';
 
 function esc(str) {
   return String(str ?? '')
@@ -72,8 +72,9 @@ export function renderOpsView(state, draft, anim = {}) {
       briefingRemain > 0
   );
 
+  const mobTab = state.ui.mobileTab || 'board';
   return `
-    <div class="ops-workspace">
+    <div class="ops-workspace mobile-tab-${esc(mobTab)}">
       <div class="ops-col-chat" style="width:${chatW}px;">
         ${renderChatPanel(state)}
       </div>
@@ -1350,8 +1351,16 @@ function renderCard(state, card, stage, busyDoctorIds, caps, { dimmed = false, s
         : `<button class="btn-icon-quiet num" data-action="open-outtime-modal" data-card-id="${esc(card.id)}" title="희망 퇴실 시간(아웃타임) 설정">+ 아웃타임</button>`
       : '';
 
+  const isAnomalyUnassigned = (stage === 'prep' || stage === 'waiting') && !loc;
+  const isAnomalyDelay =
+    outRisk.level === 'danger' ||
+    (callDelay !== null && callDelay >= state.settings.slaCallToStartMin) ||
+    isAnestSafetyDanger ||
+    isAnomalyUnassigned;
+  const anomalyCls = isAnomalyDelay ? 'card-anomaly' : '';
+
   return `
-    <article class="p-card part-${partType} ${cardEdgeCls} ${dimmed ? 'card-dimmed' : ''} ${softOther ? 'card-other-dimmed' : ''} ${currentRenderAnim.expandedCardId === card.id ? 'anim-card-expand' : ''}">
+    <article class="p-card part-${partType} ${cardEdgeCls} ${anomalyCls} ${dimmed ? 'card-dimmed' : ''} ${softOther ? 'card-other-dimmed' : ''} ${currentRenderAnim.expandedCardId === card.id ? 'anim-card-expand' : ''}">
       <!-- 1구역: 위치 + 이름 + 단일 시간 신호 -->
       <div class="card-head-v2">
         <div class="card-id">

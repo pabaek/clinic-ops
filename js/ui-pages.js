@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=2.8.3';
+import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=2.9.0';
 import {
   ACCOUNT_CATEGORIES,
   PERMISSION_ITEMS,
@@ -6,7 +6,7 @@ import {
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=2.8.3';
+} from './auth.js?v=2.9.0';
 import {
   APP_VERSION,
   RX_STATUS_LABELS,
@@ -30,7 +30,8 @@ import {
   getRoleCaps,
   getZoneFlowAndLoad,
   isOfflineLocked,
-} from './state.js?v=2.8.3';
+  maskPatientName,
+} from './state.js?v=2.9.0';
 
 function esc(str) {
   return String(str ?? '')
@@ -741,12 +742,16 @@ export function renderTvBoardView(state) {
   const fixedDevs = allDevStats.filter((d) => d.device.mobility !== 'mobile');
   const availDevCount = allDevStats.filter((d) => !d.inUse).length;
 
+  const tvMask = state.settings?.maskTvPatientNames !== false;
+  const tvName = (n) => maskPatientName(n, tvMask);
+
   return `
     <div class="tv-shell">
       <header class="tv-header">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <strong style="font-size:16.5px;letter-spacing:-0.02em;">📺 클리닉 플로우 실시간 현황판</strong>
           <span class="badge badge-slate">원내 직원 · 원장실 전용</span>
+          ${tvMask ? '<span class="badge badge-esthetic">고객명 마스킹 ON</span>' : ''}
           <span class="badge badge-slate num">${APP_VERSION}</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -827,12 +832,12 @@ export function renderTvBoardView(state) {
                     .map((c) => {
                       const cd = getCardCallDelayMin(c, state.simMinutes) ?? 0;
                       const doc = getDoctorById(state.doctors, c.designatedDoctorId)?.name || '공용';
-                      return `<span class="tv-wait-chip"><strong>${esc(getCardLocation(c) || '-')}</strong> ${esc(c.name)}(${esc(doc)}) <span class="num">+${cd}분</span></span>`;
+                      return `<span class="tv-wait-chip"><strong>${esc(getCardLocation(c) || '-')}</strong> ${esc(tvName(c.name))}(${esc(doc)}) <span class="num">+${cd}분</span></span>`;
                     })
                     .join('')}
                   ${movingQueue
                     .slice(0, 5)
-                    .map((c) => `<span class="tv-move-chip">${esc(c.name)} ${esc(getCardLocation(c) || '-')}→<strong>${esc(cardNextZone[c.id])}</strong></span>`)
+                    .map((c) => `<span class="tv-move-chip">${esc(tvName(c.name))} ${esc(getCardLocation(c) || '-')}→<strong>${esc(cardNextZone[c.id])}</strong></span>`)
                     .join('')}
                   ${alerts
                     .slice(0, 4)
@@ -2481,6 +2486,10 @@ export function renderMyPageView(state) {
               <label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:var(--bg-subtle);border-radius:8px;cursor:pointer;">
                 <div><strong>진정·마무리 → 후관리 시작 자동 연동</strong><div style="font-size:11.5px;color:var(--ink-muted);">첫 체크 시 시작시각 자동 기록 (해제 시 원복)</div></div>
                 <input type="checkbox" data-setting-bool="autoLinkAftercareStart" ${s.autoLinkAftercareStart !== false ? 'checked' : ''} style="width:17px;height:17px;" />
+              </label>
+              <label style="display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:var(--bg-subtle);border-radius:8px;cursor:pointer;">
+                <div><strong>TV 현황판 고객명 마스킹 (김*수)</strong><div style="font-size:11.5px;color:var(--ink-muted);">원내 TV 화면에서 환자 실명 노출 방지 (기본 ON)</div></div>
+                <input type="checkbox" data-setting-bool="maskTvPatientNames" ${s.maskTvPatientNames !== false ? 'checked' : ''} style="width:17px;height:17px;" />
               </label>
               ${
                 caps.isAdmin

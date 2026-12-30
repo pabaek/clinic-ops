@@ -1,9 +1,9 @@
-import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.8.3';
+import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.9.0';
 import {
   getCategoryMeta,
   getLoggedInAccount,
   localAuthAdapter,
-} from './auth.js?v=2.8.3';
+} from './auth.js?v=2.9.0';
 import {
   APP_VERSION,
   STORAGE_KEY,
@@ -25,6 +25,7 @@ import {
   getCardWaterfall,
   getCompatibleSwapRoles,
   getDoctorById,
+  getHeaderLiveSummary,
   getQuickOuttimePresets,
   getRecommendedStaffCount,
   getRoleCaps,
@@ -49,9 +50,9 @@ import {
   sortProceduresByFlow,
   syncCardStageAfterProcChange,
   syncStateFromAccount,
-} from './state.js?v=2.8.3';
-import { renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.8.3';
-import { renderAnalyticsView } from './ui-analytics.js?v=2.8.3';
+} from './state.js?v=2.9.0';
+import { renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.9.0';
+import { renderAnalyticsView } from './ui-analytics.js?v=2.9.0';
 import {
   renderAccountFormModalHtml,
   renderForcePasswordChangeScreen,
@@ -62,7 +63,7 @@ import {
   renderRoomsView,
   renderTvBoardView,
   renderWaterfallModalHtml,
-} from './ui-pages.js?v=2.8.3';
+} from './ui-pages.js?v=2.9.0';
 
 const IS_TV_MODE = new URLSearchParams(window.location.search).get('tv') === '1';
 let state = loadState();
@@ -70,6 +71,7 @@ let draft = createEmptyDraft();
 let addProcModalState = { cardId: '', tab: 'consult', query: '', selected: [] };
 let manualBulkState = { role: '', rawText: '', parsedItems: null, diff: null };
 let pendingAnim = {};
+let pendingVegasDup = null;
 
 const OFFLINE_GUARDED_ACTIONS = new Set([
   'submit-card',
@@ -525,6 +527,7 @@ function render() {
     }
     saveState(state);
     document.querySelector('.app-header')?.classList.add('hidden');
+    document.getElementById('mobile-bottom-nav')?.classList.add('hidden');
     ['offline-bar', 'rx-alert-bar', 'consult-alert-bar', 'unread-chat-bar'].forEach((id) => {
       document.getElementById(id)?.classList.add('hidden');
     });
@@ -536,6 +539,7 @@ function render() {
   if (loggedAcc.mustChangePassword) {
     saveState(state);
     document.querySelector('.app-header')?.classList.add('hidden');
+    document.getElementById('mobile-bottom-nav')?.classList.add('hidden');
     ['offline-bar', 'rx-alert-bar', 'consult-alert-bar', 'unread-chat-bar'].forEach((id) => {
       document.getElementById(id)?.classList.add('hidden');
     });
@@ -548,6 +552,7 @@ function render() {
     saveState(state);
     document.body.classList.add('tv-mode');
     document.querySelector('.app-header')?.classList.add('hidden');
+    document.getElementById('mobile-bottom-nav')?.classList.add('hidden');
     ['offline-bar', 'rx-alert-bar', 'consult-alert-bar', 'unread-chat-bar'].forEach((id) => {
       document.getElementById(id)?.classList.add('hidden');
     });
@@ -564,7 +569,30 @@ function render() {
   }
 
   document.querySelector('.app-header')?.classList.remove('hidden');
+  document.getElementById('mobile-bottom-nav')?.classList.remove('hidden');
   syncStateFromAccount(state);
+
+  const liveSum = getHeaderLiveSummary(state);
+  const liveStrip = document.getElementById('header-live-strip');
+  if (liveStrip) {
+    const chips = [];
+    if (liveSum.delayedCount > 0) chips.push(`<button class="live-chip is-danger num" data-action="header-jump-stage" data-stage="waiting">⚠ 지연·주의 ${liveSum.delayedCount}</button>`);
+    if (liveSum.conflictCount > 0) chips.push(`<button class="live-chip is-danger num" data-action="header-jump-rooms">⚡ 기기충돌 ${liveSum.conflictCount}</button>`);
+    if (liveSum.waitingCount > 0) chips.push(`<button class="live-chip is-wait num" data-action="header-jump-stage" data-stage="waiting">시술대기 ${liveSum.waitingCount}</button>`);
+    if (liveSum.unassignedCount > 0) chips.push(`<button class="live-chip is-warn num" data-action="header-jump-stage" data-stage="prep">미배정 ${liveSum.unassignedCount}</button>`);
+    liveStrip.innerHTML = chips.length ? chips.join('') : `<span class="live-chip is-ok">● 정상 가동</span>`;
+  }
+
+  const mobBtns = document.querySelectorAll('#mobile-bottom-nav .mob-nav-btn');
+  mobBtns.forEach((b) => {
+    const mt = b.dataset.mobTab;
+    const active =
+      (mt === 'board' && state.page === 'ops' && (state.ui.mobileTab || 'board') === 'board') ||
+      (mt === 'chat' && state.page === 'ops' && state.ui.mobileTab === 'chat') ||
+      (mt === 'rooms' && state.page === 'rooms') ||
+      (mt === 'leave' && state.page === 'leave');
+    b.classList.toggle('active', active);
+  });
 
   const authPill = document.getElementById('auth-account-pill');
   if (authPill) {
@@ -604,13 +632,17 @@ function render() {
     simOfflineBtn.textContent = state.ui.simOffline ? '오프라인 ON' : '오프라인';
   }
 
+  let soundOnCount = 0;
   document.querySelectorAll('.sound-chip').forEach((btn) => {
     const ch = btn.dataset.sound;
     const on = Boolean(state.settings.sounds[ch]);
+    if (on && ch !== 'chat') soundOnCount += 1;
     btn.classList.toggle('on', on);
     const st = btn.querySelector('.sound-state');
     if (st) st.textContent = on ? 'ON' : 'OFF';
   });
+  const soundCntEl = document.getElementById('sound-popover-count');
+  if (soundCntEl) soundCntEl.textContent = `${soundOnCount}/6`;
 
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.page === state.page);
@@ -2350,9 +2382,57 @@ document.addEventListener('click', (e) => {
       if (area) area.value = 'No.2001 ★ 15:30까지 나가보셔야 함!\n1. 주름보톡스 2부위\n2. 피코토닝\n3. 슈링크 유니버스 300샷\n4. 라라필 1회';
       break;
     }
+    case 'header-jump-stage':
+      state.page = 'ops';
+      state.ui.activeStage = el.dataset.stage || 'waiting';
+      state.ui.mobileTab = 'board';
+      render();
+      break;
+    case 'header-jump-rooms':
+      state.page = 'rooms';
+      render();
+      break;
+    case 'mobile-nav': {
+      const mt = el.dataset.mobTab || 'board';
+      if (mt === 'board' || mt === 'chat') {
+        state.page = 'ops';
+        state.ui.mobileTab = mt;
+        if (mt === 'chat') state.ui.chatCollapsed = false;
+      } else if (mt === 'rooms') {
+        state.page = 'rooms';
+      } else if (mt === 'leave') {
+        state.page = 'leave';
+      }
+      render();
+      break;
+    }
     case 'apply-vegas-paste': {
       const raw = document.getElementById('vegas-paste-area')?.value || '';
       const parsed = parseVegasClipboardText(raw, state.catalog, { enableSedation: Boolean(state.settings.enableSedation) });
+      const existingCard = parsed.chartNo
+        ? state.cards.find((c) => c.chartNo === parsed.chartNo && c.stage !== 'completed' && c.stage !== 'cancelled')
+        : null;
+      if (existingCard && !state.ui.editingCardId) {
+        pendingVegasDup = { parsed, existingCardId: existingCard.id };
+        openModal(
+          `
+          <div class="modal-head">
+            <div class="modal-title">중복 차트 감지 — #${esc(existingCard.chartNo)} ${esc(existingCard.name)}</div>
+            <button class="btn btn-xs btn-ghost" data-action="close-modal">✕</button>
+          </div>
+          <div style="font-size:12.5px;color:var(--ink-secondary);line-height:1.5;margin-bottom:10px;">
+            오늘 이미 진행 중인 카드(<strong>${esc(getCardStageBadge(existingCard))}</strong> · 위치 ${esc(getCardLocation(existingCard) || '미배정')})가 있습니다.<br/>
+            추출된 시술 <strong>${parsed.procedures.length}건</strong>을 기존 카드에 병합할까요, 새 카드로 등록할까요?
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <button class="btn btn-primary" data-action="vegas-dup-merge">기존 카드에 시술 ${parsed.procedures.length}건 병합 (권장)</button>
+            <button class="btn" data-action="vegas-dup-new">새 카드 등록 폼에 그대로 입력</button>
+          </div>
+        `,
+          'sm'
+        );
+        break;
+      }
       if (parsed.chartNo) {
         draft.chartNo = parsed.chartNo;
         if (!draft.name) draft.name = `고객 ${parsed.chartNo}`;
@@ -2368,6 +2448,39 @@ document.addEventListener('click', (e) => {
         body: checkCount ? `시술 ${parsed.procedures.length}건 중 ${checkCount}건을 확인해 주세요.` : `시술 ${parsed.procedures.length}건이 권장 순서대로 입력되었습니다.`,
         kind: checkCount ? 'danger' : 'info',
       });
+      break;
+    }
+    case 'vegas-dup-merge': {
+      if (!pendingVegasDup) break;
+      const { parsed, existingCardId } = pendingVegasDup;
+      const target = state.cards.find((c) => c.id === existingCardId);
+      pendingVegasDup = null;
+      if (target) {
+        if (parsed.outTime && !target.outTime) target.outTime = parsed.outTime;
+        if (parsed.requestNote) target.requestNote = target.requestNote ? `${target.requestNote} / ${parsed.requestNote}` : parsed.requestNote;
+        if (parsed.procedures.length) {
+          target.procedures = sortProceduresByFlow([...target.procedures, ...parsed.procedures]);
+          syncCardStageAfterProcChange(target, state.simMinutes);
+        }
+        pushToast({ title: '기존 카드 병합 완료', body: `#${target.chartNo} ${target.name} 카드에 시술 ${parsed.procedures.length}건이 추가되었습니다.`, kind: 'info' });
+      }
+      closeModal();
+      render();
+      break;
+    }
+    case 'vegas-dup-new': {
+      if (!pendingVegasDup) break;
+      const { parsed } = pendingVegasDup;
+      pendingVegasDup = null;
+      if (parsed.chartNo) {
+        draft.chartNo = parsed.chartNo;
+        if (!draft.name) draft.name = `고객 ${parsed.chartNo}`;
+      }
+      if (parsed.outTime) draft.outTime = parsed.outTime;
+      if (parsed.requestNote) draft.requestNote = parsed.requestNote;
+      if (parsed.procedures.length) draft.procedures = parsed.procedures;
+      closeModal();
+      render();
       break;
     }
     case 'select-stage':
@@ -5254,7 +5367,7 @@ document.addEventListener('change', (e) => {
   if (el.dataset.action === 'toggle-holiday-mode') { state.settings.isHolidayToday = el.checked; render(); return; }
   if (el.dataset.settingBool) {
     const key = el.dataset.settingBool;
-    if (!['enableSedation', 'showCombinedCleanseAnestBtn', 'autoLinkAftercareStart'].includes(key)) return;
+    if (!['enableSedation', 'showCombinedCleanseAnestBtn', 'autoLinkAftercareStart', 'maskTvPatientNames'].includes(key)) return;
     if (isOfflineLocked(state)) {
       el.checked = Boolean(state.settings[key]);
       pushToast({ title: '오프라인 상태 — 설정 잠금', body: '네트워크 연결 복구 후 운영 설정을 변경해 주세요.', kind: 'danger' });
@@ -5416,7 +5529,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-const APP_FILES = ['./', './index.html', './styles.css?v=2.8.3', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.8.3`)];
+const APP_FILES = ['./', './index.html', './styles.css?v=2.9.0', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.9.0`)];
 document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
   e.currentTarget.disabled = true;
   await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));
