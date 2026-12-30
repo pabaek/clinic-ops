@@ -3,11 +3,11 @@
 // 실운영 전환 시: 이 파일의 activeStoreAdapter만 firestoreStoreAdapter(서울 asia-northeast3)로 교체 (UI 코드 수정 0줄)
 
 export const DOC_PREFIX = 'clinic-ops:doc:v3:';
-export const DOC_DOMAINS = ['meta', 'cards', 'chat', 'devices', 'settings', 'hr', 'auth'];
+export const DOC_DOMAINS = ['meta', 'cards', 'chat', 'devices', 'settings', 'hr', 'hr_admin', 'auth'];
 
 let serverTimeOffsetMs = 0;
 
-function extractDomainPayload(state, domain) {
+export function extractDomainPayload(state, domain) {
   switch (domain) {
     case 'meta':
       return {
@@ -37,11 +37,14 @@ function extractDomainPayload(state, domain) {
         leaveRequests: state.leaveRequests || [],
         calendar: state.calendar,
         cosmeticSales: state.cosmeticSales || [],
+        consultRequests: state.consultRequests || [],
+      };
+    case 'hr_admin':
+      return {
         otRecords: state.otRecords || [],
         latenessRecords: state.latenessRecords || [],
         dailyArchives: state.dailyArchives || [],
         auditLogs: state.auditLogs || [],
-        consultRequests: state.consultRequests || [],
       };
     case 'auth':
       return { auth: state.auth };
@@ -170,4 +173,8 @@ export const localStoreAdapter = {
   },
 };
 
-export const activeStoreAdapter = localStoreAdapter;
+export let activeStoreAdapter = localStoreAdapter;
+
+export function setActiveStoreAdapter(adapter) {
+  if (adapter) activeStoreAdapter = adapter;
+}

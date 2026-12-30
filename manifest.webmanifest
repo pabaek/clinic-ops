@@ -1,7 +1,7 @@
 {
   "id": "/clinic-ops/",
-  "name": "클리닉 플로우 — 미용병원 시술·병목 관제",
-  "short_name": "클리닉플로우",
+  "name": "케어플로우 (CareFlow) — 미용병원 시술·병목 관제",
+  "short_name": "케어플로우",
   "start_url": "/clinic-ops/",
   "scope": "/clinic-ops/",
   "display": "standalone",

@@ -1,11 +1,13 @@
-import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=3.0.0';
+import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=3.1.0';
 import {
+  getActiveAuthAdapter,
   getCategoryMeta,
   getLoggedInAccount,
-  localAuthAdapter,
-} from './auth.js?v=3.0.0';
-import { activeStoreAdapter } from './store.js?v=3.0.0';
-import { handleAuthAction } from './actions-auth.js?v=3.0.0';
+  setActiveAuthAdapter,
+} from './auth.js?v=3.1.0';
+import { activeStoreAdapter, setActiveStoreAdapter } from './store.js?v=3.1.0';
+import { createFirebaseLiveAdapters, isFirebaseLiveMode } from './firebase-live.js?v=3.1.0';
+import { handleAuthAction } from './actions-auth.js?v=3.1.0';
 import {
   APP_VERSION,
   STORAGE_KEY,
@@ -52,9 +54,9 @@ import {
   sortProceduresByFlow,
   syncCardStageAfterProcChange,
   syncStateFromAccount,
-} from './state.js?v=3.0.0';
-import { renderChatPanel, renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=3.0.0';
-import { renderAnalyticsView } from './ui-analytics.js?v=3.0.0';
+} from './state.js?v=3.1.0';
+import { renderChatPanel, renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=3.1.0';
+import { renderAnalyticsView } from './ui-analytics.js?v=3.1.0';
 import {
   renderAccountFormModalHtml,
   renderForcePasswordChangeScreen,
@@ -65,7 +67,7 @@ import {
   renderRoomsView,
   renderTvBoardView,
   renderWaterfallModalHtml,
-} from './ui-pages.js?v=3.0.0';
+} from './ui-pages.js?v=3.1.0';
 
 const IS_TV_MODE = new URLSearchParams(window.location.search).get('tv') === '1';
 let state = loadState();
@@ -525,7 +527,7 @@ function render() {
   const loggedAcc = getLoggedInAccount(state);
   if (!loggedAcc || loggedAcc.status !== 'active') {
     if (loggedAcc && loggedAcc.status !== 'active') {
-      localAuthAdapter.signOut(state, '퇴사(비활성) 처리된 계정입니다. 대표원장에게 문의해 주세요.');
+      getActiveAuthAdapter().signOut(state, '퇴사(비활성) 처리된 계정입니다. 대표원장에게 문의해 주세요.');
     }
     saveState(state);
     document.querySelector('.app-header')?.classList.add('hidden');
@@ -5335,10 +5337,11 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-const APP_FILES = ['./', './index.html', './styles.css?v=3.0.0', './manifest.webmanifest', ...['app', 'actions-auth', 'auth', 'data', 'state', 'store', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=3.0.0`)];
+const APP_FILES = ['./', './index.html', './styles.css?v=3.1.0', './manifest.webmanifest', ...['app', 'actions-auth', 'auth', 'data', 'firebase-live', 'state', 'store', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=3.1.0`)];
 
 // 다중 탭/기기 도메인 단위 실시간 구독 (채팅만 바뀌면 채팅 영역만 부분 갱신)
 activeStoreAdapter.subscribe(({ domain }) => {
+  if (state.auth?.adapter === 'firebase_live') return;
   const next = loadState();
   state = next;
   if (domain === 'chat' && !IS_TV_MODE && state.page === 'ops') {
@@ -5347,6 +5350,45 @@ activeStoreAdapter.subscribe(({ domain }) => {
     render();
   }
 });
+
+// 실운영 모드(careflow-ops.web.app 또는 ?mode=live) 자동 Firebase 서울 리전 연결
+if (isFirebaseLiveMode()) {
+  state.auth = { adapter: 'firebase_live', loggedInAccountId: '', accounts: [], lastLogoutReason: '' };
+  createFirebaseLiveAdapters({
+    getState: () => state,
+    onRemoteUpdate: (domain) => {
+      if (domain === 'chat' && !IS_TV_MODE && state.page === 'ops') {
+        renderChatRegion();
+      } else {
+        render();
+      }
+    },
+    onAuthChanged: (acc) => {
+      if (acc) {
+        if (acc.category === 'admin') {
+          state.currentPersona = 'admin';
+          state.isAdmin = true;
+          state.currentRole = '원장';
+          state.currentUserName = acc.name;
+          state.currentDoctorId = acc.linkedDoctorId || 'doc-1';
+        } else {
+          syncStateFromAccount(state);
+        }
+      }
+      render();
+    },
+  })
+    .then(({ firebaseAuthAdapter, firebaseStoreAdapter }) => {
+      setActiveAuthAdapter(firebaseAuthAdapter);
+      setActiveStoreAdapter(firebaseStoreAdapter);
+      render();
+    })
+    .catch((err) => {
+      console.error('[CareFlow Firebase Init Error]', err);
+      state.auth.lastLogoutReason = 'Firebase 서버 연결 초기화에 실패했습니다. 새로고침해 주세요.';
+      render();
+    });
+}
 document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
   e.currentTarget.disabled = true;
   await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));

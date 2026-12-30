@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=3.0.0';
+import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=3.1.0';
 import {
   CUSTOM_KINDS,
   PROC_STATUS_LABELS,
@@ -33,8 +33,8 @@ import {
   isRxUrgentBlocker,
   parseSmartTimeInput,
   searchCatalogOptions,
-} from './state.js?v=3.0.0';
-import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=3.0.0';
+} from './state.js?v=3.1.0';
+import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=3.1.0';
 
 function esc(str) {
   return String(str ?? '')

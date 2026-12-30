@@ -346,3 +346,13 @@ export const localAuthAdapter = {
     return { ok: true, account: target };
   },
 };
+
+let currentAuthAdapter = localAuthAdapter;
+
+export function getActiveAuthAdapter() {
+  return currentAuthAdapter;
+}
+
+export function setActiveAuthAdapter(adapter) {
+  if (adapter) currentAuthAdapter = adapter;
+}

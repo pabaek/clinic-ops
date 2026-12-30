@@ -1,0 +1,13 @@
+{
+  "name": "careflow-functions",
+  "private": true,
+  "description": "CareFlow Cloud Functions (asia-northeast3) — Staff RBAC & Auth Management",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^7.4.1"
+  }
+}

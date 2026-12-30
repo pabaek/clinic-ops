@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=3.0.0';
+import { CONSULT_ROOMS, ROLES, ZONES } from './data.js?v=3.1.0';
 import {
   ACCOUNT_CATEGORIES,
   PERMISSION_ITEMS,
@@ -6,7 +6,7 @@ import {
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=3.0.0';
+} from './auth.js?v=3.1.0';
 import {
   APP_VERSION,
   RX_STATUS_LABELS,
@@ -31,7 +31,7 @@ import {
   getZoneFlowAndLoad,
   isOfflineLocked,
   maskPatientName,
-} from './state.js?v=3.0.0';
+} from './state.js?v=3.1.0';
 
 function esc(str) {
   return String(str ?? '')
@@ -2136,6 +2136,7 @@ function renderAnnualLeaveTab(state) {
 
 // 설정·관리
 export function renderLoginScreen(state) {
+  const isLive = state.auth?.adapter === 'firebase_live';
   const accounts = (state.auth?.accounts || []).filter((a) => a.status === 'active');
   const reason = state.auth?.lastLogoutReason || '';
   return `
@@ -2144,14 +2145,20 @@ export function renderLoginScreen(state) {
         <div class="auth-brand">
           <div class="brand-mark" aria-hidden="true">CF</div>
           <div>
-            <div style="font-size:18px;font-weight:900;color:var(--ink-primary);">클리닉 플로우 <span class="version-pill">${esc(APP_VERSION)}</span></div>
+            <div style="font-size:18px;font-weight:900;color:var(--ink-primary);">케어플로우 <span class="version-pill">${esc(APP_VERSION)}</span></div>
             <div style="font-size:12px;color:var(--ink-muted);">미용병원 시술 운영 · 병목 관제 로그인</div>
           </div>
         </div>
 
-        <div class="auth-demo-notice">
-          <strong>체험판 로컬 데모 인증</strong> — 브라우저 로컬 저장소 기반 테스트용입니다. <strong>실제 비밀번호는 입력하지 마세요.</strong> (실운영 전환 시 Firebase Auth 서울 리전으로 교체)
-        </div>
+        ${
+          isLive
+            ? `<div class="auth-demo-notice" style="background:var(--accent-soft);border-color:var(--accent);color:var(--ink-primary);">
+                <strong>실운영 서버 연결됨 (서울 asia-northeast3)</strong> — 등록된 직원 아이디와 비밀번호로 로그인해 주세요.
+              </div>`
+            : `<div class="auth-demo-notice">
+                <strong>체험판 로컬 데모 인증</strong> — 브라우저 로컬 저장소 기반 테스트용입니다. <strong>실제 비밀번호는 입력하지 마세요.</strong> (실운영: careflow-ops.web.app)
+              </div>`
+        }
 
         ${reason ? `<div class="auth-error-banner">${esc(reason)}</div>` : ''}
         <div id="auth-login-error" class="auth-error-banner hidden"></div>
@@ -2163,23 +2170,29 @@ export function renderLoginScreen(state) {
           </div>
           <div>
             <div class="field-label"><span>비밀번호</span></div>
-            <input id="login-pw" type="password" class="input" placeholder="비밀번호 입력 (데모 초기값: 123456)" autocomplete="current-password" />
+            <input id="login-pw" type="password" class="input" placeholder="${isLive ? '비밀번호 입력' : '비밀번호 입력 (데모 초기값: 123456)'}" autocomplete="current-password" />
           </div>
           <button type="button" class="btn btn-primary btn-block" data-action="auth-submit-login" style="margin-top:4px;padding:9px 12px;">로그인</button>
         </div>
 
-        <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border-light);">
-          <div style="font-size:11.5px;font-weight:700;color:var(--ink-muted);margin-bottom:6px;">체험판 빠른 계정 채우기 (클릭 시 아이디·데모 비번 자동 입력)</div>
-          <div class="smart-time-chips">
-            ${accounts
-              .slice(0, 10)
-              .map((a) => {
-                const meta = getCategoryMeta(a.category);
-                return `<button type="button" class="smart-time-chip" data-action="auth-fill-demo" data-login-id="${esc(a.loginId)}">${esc(a.name)} <span style="opacity:0.7;">(${esc(meta.label)})</span></button>`;
-              })
-              .join('')}
-          </div>
-        </div>
+        ${
+          isLive
+            ? `<div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border-light);text-align:right;">
+                <button type="button" class="btn btn-xs btn-ghost" data-action="open-bootstrap-modal">최초 대표원장 계정 설정 (1회)</button>
+              </div>`
+            : `<div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border-light);">
+                <div style="font-size:11.5px;font-weight:700;color:var(--ink-muted);margin-bottom:6px;">체험판 빠른 계정 채우기 (클릭 시 아이디·데모 비번 자동 입력)</div>
+                <div class="smart-time-chips">
+                  ${accounts
+                    .slice(0, 10)
+                    .map((a) => {
+                      const meta = getCategoryMeta(a.category);
+                      return `<button type="button" class="smart-time-chip" data-action="auth-fill-demo" data-login-id="${esc(a.loginId)}">${esc(a.name)} <span style="opacity:0.7;">(${esc(meta.label)})</span></button>`;
+                    })
+                    .join('')}
+                </div>
+              </div>`
+        }
       </div>
     </div>
   `;

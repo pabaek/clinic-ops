@@ -1,5 +1,5 @@
 {
-  "version": "v3.0.0",
-  "updatedAt": "2026-12-30",
-  "notes": "v3.0.0: 실운영 Firebase 무수정 교체용 아키텍처 개편 — 문서 단위 storeAdapter(7개 도메인 분리·카드 낙관적 버전 충돌 방지·서버 시각 오프셋), actions-auth.js 모듈 분리, 채팅 영역 부분 DOM 갱신·스크롤 보존, Playwright 10종 E2E 전수 통과"
+  "version": "v3.1.0",
+  "updatedAt": "2026-12-31",
+  "notes": "v3.1.0: 케어플로우(CareFlow) 브랜딩 확정 + Firebase 서울(asia-northeast3) 실운영 백엔드 구축 — Firestore Security Rules(hr_admin 분리)·Cloud Functions v2 6종(토큰 폐기 검증·트랜잭션 마지막 관리자 보호·1회용 bootstrap)·firebaseAuthAdapter/firestoreStoreAdapter 듀얼 모드(GitHub Pages 데모 / careflow-ops.web.app 실운영)"
 }

@@ -17,16 +17,16 @@ import {
   createInitialManualsByRole,
   createInitialPersonalData,
   generateMonthDays,
-} from './data.js?v=3.0.0';
+} from './data.js?v=3.1.0';
 import {
   createInitialAuthState,
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=3.0.0';
-import { DOC_DOMAINS, activeStoreAdapter } from './store.js?v=3.0.0';
+} from './auth.js?v=3.1.0';
+import { DOC_DOMAINS, activeStoreAdapter } from './store.js?v=3.1.0';
 
-export const APP_VERSION = 'v3.0.0';
+export const APP_VERSION = 'v3.1.0';
 export const STORAGE_KEY = 'clinic-ops:state:v2_6';
 const LEGACY_STORAGE_KEYS = ['clinic-ops:state:v2_5', 'clinic-ops:state:v2_4', 'clinic-ops:state:v2_3'];
 
