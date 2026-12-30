@@ -1,9 +1,9 @@
-import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.8.0';
+import { CONSULT_ROOMS, HOLD_REASONS, ROLE_CHAT_BG, ROLES, ZONES } from './data.js?v=2.8.1';
 import {
   getCategoryMeta,
   getLoggedInAccount,
   localAuthAdapter,
-} from './auth.js?v=2.8.0';
+} from './auth.js?v=2.8.1';
 import {
   APP_VERSION,
   STORAGE_KEY,
@@ -44,13 +44,14 @@ import {
   resetState,
   resolveProcedure,
   saveState,
+  searchCatalogOptions,
   serializeManualsToText,
   sortProceduresByFlow,
   syncCardStageAfterProcChange,
   syncStateFromAccount,
-} from './state.js?v=2.8.0';
-import { renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.8.0';
-import { renderAnalyticsView } from './ui-analytics.js?v=2.8.0';
+} from './state.js?v=2.8.1';
+import { renderDraftProcResultsHtml, renderOpsView, renderPrecautionsSummary } from './ui-board.js?v=2.8.1';
+import { renderAnalyticsView } from './ui-analytics.js?v=2.8.1';
 import {
   renderAccountFormModalHtml,
   renderForcePasswordChangeScreen,
@@ -61,7 +62,7 @@ import {
   renderRoomsView,
   renderTvBoardView,
   renderWaterfallModalHtml,
-} from './ui-pages.js?v=2.8.0';
+} from './ui-pages.js?v=2.8.1';
 
 const IS_TV_MODE = new URLSearchParams(window.location.search).get('tv') === '1';
 let state = loadState();
@@ -147,6 +148,8 @@ function createEmptyDraft() {
     chartNo: '',
     vip: false,
     selectedCatalogId: '',
+    procQuery: '',
+    procCategory: '',
     procedures: [],
     requestNote: '',
     designatedDoctorId: '',
@@ -375,25 +378,7 @@ function renderAddProcModalContent() {
   if (!card) return '';
   const tab = addProcModalState.tab;
   const lastDocName = getDoctorById(state.doctors, card.lastDoctorId || card.designatedDoctorId)?.name || '미지정';
-  const q = (addProcModalState.query || '').trim().toLowerCase();
-
-  const allOptions = state.catalog.flatMap((cat) =>
-    cat.options.map((opt) => ({
-      key: `${cat.id}|${opt.id}`,
-      catId: cat.id,
-      optId: opt.id,
-      category: cat.category,
-      name: cat.name,
-      label: opt.label,
-      points: opt.points,
-      price: opt.price || 0,
-      part: cat.part,
-      targetZone: cat.targetZone,
-    }))
-  );
-  const filteredOpts = q
-    ? allOptions.filter((o) => `${o.category} ${o.name} ${o.label}`.toLowerCase().includes(q))
-    : allOptions;
+  const { items: filteredOpts } = searchCatalogOptions(state.catalog, addProcModalState.query || '', '', 60);
 
   let bodyHtml = '';
   if (tab === 'consult') {
@@ -1532,6 +1517,28 @@ document.addEventListener('click', (e) => {
       } else {
         focusTarget();
       }
+      break;
+    }
+    case 'pick-draft-proc-cat': {
+      draft.procCategory = el.dataset.cat || '';
+      const box = document.getElementById('draft-proc-results');
+      if (box) {
+        box.innerHTML = renderDraftProcResultsHtml(state.catalog, draft.procQuery || '', draft.procCategory);
+        document.querySelectorAll('#draft-proc-cat-chips .smart-time-chip').forEach((btn) => {
+          btn.classList.toggle('is-active', (btn.dataset.cat || '') === draft.procCategory);
+        });
+      } else {
+        render();
+      }
+      break;
+    }
+    case 'clear-draft-proc-search': {
+      draft.procQuery = '';
+      const inp = document.getElementById('draft-proc-search');
+      if (inp) { inp.value = ''; inp.focus(); }
+      const box = document.getElementById('draft-proc-results');
+      if (box) box.innerHTML = renderDraftProcResultsHtml(state.catalog, '', draft.procCategory || '');
+      else render();
       break;
     }
     case 'pick-draft-outtime':
@@ -4852,6 +4859,12 @@ document.addEventListener('click', (e) => {
 // Input & Change Delegation
 document.addEventListener('input', (e) => {
   const el = e.target;
+  if (el.id === 'draft-proc-search') {
+    draft.procQuery = el.value;
+    const box = document.getElementById('draft-proc-results');
+    if (box) box.innerHTML = renderDraftProcResultsHtml(state.catalog, draft.procQuery, draft.procCategory || '');
+    return;
+  }
   if (el.id === 'modal-outtime') {
     const pv = document.getElementById('modal-outtime-preview');
     if (pv) {
@@ -5375,7 +5388,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-const APP_FILES = ['./', './index.html', './styles.css?v=2.8.0', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.8.0`)];
+const APP_FILES = ['./', './index.html', './styles.css?v=2.8.1', './manifest.webmanifest', ...['app', 'auth', 'data', 'state', 'ui-analytics', 'ui-board', 'ui-pages'].map((n) => `./js/${n}.js?v=2.8.1`)];
 document.getElementById('btn-apply-update')?.addEventListener('click', async (e) => {
   e.currentTarget.disabled = true;
   await Promise.allSettled(APP_FILES.map((f) => fetch(f, { cache: 'reload' }).then((r) => r.blob())));

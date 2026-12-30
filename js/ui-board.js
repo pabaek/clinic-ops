@@ -1,4 +1,4 @@
-import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.8.0';
+import { CONSULT_ROOMS, PRECAUTIONS } from './data.js?v=2.8.1';
 import {
   CUSTOM_KINDS,
   PROC_STATUS_LABELS,
@@ -32,8 +32,9 @@ import {
   isOfflineLocked,
   isRxUrgentBlocker,
   parseSmartTimeInput,
-} from './state.js?v=2.8.0';
-import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.8.0';
+  searchCatalogOptions,
+} from './state.js?v=2.8.1';
+import { renderArchitecturalSvg, renderNurseDeviceBar, renderRoomsView } from './ui-pages.js?v=2.8.1';
 
 function esc(str) {
   return String(str ?? '')
@@ -559,6 +560,38 @@ function renderNeedsCheck(catalog, p, cardId = '') {
   `;
 }
 
+export function renderDraftProcResultsHtml(catalog, query = '', categoryFilter = '') {
+  const { items, totalCount } = searchCatalogOptions(catalog, query, categoryFilter, 40);
+  if (items.length === 0) {
+    return `<div style="padding:12px;text-align:center;font-size:11.5px;color:var(--ink-muted);">일치하는 시술이 없습니다. 다른 키워드나 초성으로 검색해 보세요.</div>`;
+  }
+  return `
+    ${items
+      .map(
+        (it) => `
+      <button type="button" class="proc-search-item" data-action="add-draft-proc" data-cat-id="${esc(it.catId)}" data-opt-id="${esc(it.optId)}">
+        <span class="proc-search-main">
+          <span class="badge ${it.part === '간호' ? 'badge-nurse' : it.part === '관리' ? 'badge-esthetic' : 'badge-amber'}">${esc(it.part)}</span>
+          <strong>${esc(it.name)}</strong>
+          <span class="proc-search-opt">${esc(it.label)}</span>
+        </span>
+        <span class="proc-search-meta num">
+          <span style="color:var(--ink-muted);">${esc(it.category)}</span>
+          <strong>${it.points}P</strong>
+          <span class="proc-add-plus">+</span>
+        </span>
+      </button>
+    `
+      )
+      .join('')}
+    ${
+      totalCount > items.length
+        ? `<div style="padding:6px 8px;text-align:center;font-size:11px;color:var(--ink-muted);border-top:1px solid var(--border-light);">상위 ${items.length}건 표시 (전체 ${totalCount}건) — 검색어를 더 입력해 좁혀 주세요</div>`
+        : ''
+    }
+  `;
+}
+
 function renderRegPanel(state, draft, caps) {
   if (state.ui.regCollapsed) {
     return `
@@ -570,12 +603,9 @@ function renderRegPanel(state, draft, caps) {
   }
 
   const isEdit = Boolean(state.ui.editingCardId);
-  const selectedCat = state.catalog.find((c) => c.id === draft.selectedCatalogId);
-  const groupedCats = state.catalog.reduce((acc, item) => {
-    if (!acc[item.category]) acc[item.category] = [];
-    acc[item.category].push(item);
-    return acc;
-  }, {});
+  const categories = [...new Set((state.catalog || []).map((c) => c.category).filter(Boolean))];
+  const procQuery = draft.procQuery || '';
+  const procCat = draft.procCategory || '';
   const totalP = Math.round(draft.procedures.reduce((s, p) => s + (p.needsCheck || p.noPoints ? 0 : Number(p.points) || 0), 0) * 100) / 100;
 
   return `
@@ -611,33 +641,24 @@ function renderRegPanel(state, draft, caps) {
 
         <div>
           <div class="field-label">
-            <span>시술 추가 (드래그로 순서 변경)<span class="req">*</span></span>
+            <span>시술 검색 · 추가 (클릭 즉시 추가 · 드래그 순서 변경)<span class="req">*</span></span>
             <span class="badge badge-slate num">합계 ${totalP}P${countNoPoints(draft.procedures) ? ' · 미정 포함' : ''}</span>
           </div>
-          <select class="select" data-draft="selectedCatalogId">
-            <option value="">시술 선택...</option>
-            ${Object.entries(groupedCats)
+          <div class="proc-search-input-wrap">
+            <input id="draft-proc-search" type="text" class="input" placeholder="시술·카테고리·초성 검색 (예: 보톡스, 제모, ㅂㅌㅅ, 300샷)" value="${esc(procQuery)}" autocomplete="off" />
+            ${procQuery ? `<button type="button" class="btn btn-xs btn-ghost proc-search-clear" data-action="clear-draft-proc-search" title="검색어 지우기">✕</button>` : ''}
+          </div>
+          <div class="smart-time-chips" style="margin-top:5px;" id="draft-proc-cat-chips">
+            <button type="button" class="smart-time-chip ${!procCat ? 'is-active' : ''}" data-action="pick-draft-proc-cat" data-cat="">전체</button>
+            ${categories
               .map(
-                ([cat, items]) => `
-              <optgroup label="${esc(cat)}">
-                ${items.map((it) => `<option value="${esc(it.id)}" ${draft.selectedCatalogId === it.id ? 'selected' : ''}>[${it.part}·${it.targetZone}] ${esc(it.name)}</option>`).join('')}
-              </optgroup>
-            `
+                (cat) => `<button type="button" class="smart-time-chip ${procCat === cat ? 'is-active' : ''}" data-action="pick-draft-proc-cat" data-cat="${esc(cat)}">${esc(cat)}</button>`
               )
               .join('')}
-          </select>
-
-          ${
-            selectedCat
-              ? `<div class="chip-grid">
-                  ${selectedCat.options
-                    .map(
-                      (o) => `<button type="button" class="chip" data-action="add-draft-proc" data-cat-id="${esc(selectedCat.id)}" data-opt-id="${esc(o.id)}">+ ${esc(o.label)} · ${o.points}P</button>`
-                    )
-                    .join('')}
-                </div>`
-              : ''
-          }
+          </div>
+          <div id="draft-proc-results" class="proc-search-list">
+            ${renderDraftProcResultsHtml(state.catalog, procQuery, procCat)}
+          </div>
 
           <div class="selected-proc-list">
             ${draft.procedures

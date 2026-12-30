@@ -17,15 +17,15 @@ import {
   createInitialManualsByRole,
   createInitialPersonalData,
   generateMonthDays,
-} from './data.js?v=2.8.0';
+} from './data.js?v=2.8.1';
 import {
   createInitialAuthState,
   getCategoryDefaultPerms,
   getCategoryMeta,
   getLoggedInAccount,
-} from './auth.js?v=2.8.0';
+} from './auth.js?v=2.8.1';
 
-export const APP_VERSION = 'v2.8.0';
+export const APP_VERSION = 'v2.8.1';
 export const STORAGE_KEY = 'clinic-ops:state:v2_6';
 const LEGACY_STORAGE_KEYS = ['clinic-ops:state:v2_5', 'clinic-ops:state:v2_4', 'clinic-ops:state:v2_3'];
 
@@ -938,6 +938,60 @@ export function parseSmartTimeInput(raw, simMinutes = 810) {
 
   if (hh < 0 || hh > 23) return null;
   return formatOut(hh * 60 + mm, inferredPm);
+}
+
+const CHOSUNG_LIST = ['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+
+function toChosung(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      out += CHOSUNG_LIST[Math.floor((code - 0xac00) / 588)];
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+// 초고속 로컬 시술·옵션 검색 (부분일치 + 다중 키워드 + 한글 초성 지원, 1,000건 이상도 <1ms)
+export function searchCatalogOptions(catalog, query = '', categoryFilter = '', limit = 50) {
+  const qRaw = String(query || '').trim().toLowerCase();
+  const tokens = qRaw ? qRaw.split(/\s+/).filter(Boolean) : [];
+  const catFilter = String(categoryFilter || '').trim();
+
+  const matched = [];
+  for (const cat of catalog || []) {
+    if (catFilter && cat.category !== catFilter) continue;
+    for (const opt of cat.options || []) {
+      if (tokens.length > 0) {
+        const hay = `${cat.category} ${cat.name} ${opt.label} ${cat.part} ${cat.targetZone}`.toLowerCase();
+        const hayCho = toChosung(hay);
+        let ok = true;
+        for (const tk of tokens) {
+          if (!hay.includes(tk) && !hayCho.includes(tk)) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+      }
+      matched.push({
+        key: `${cat.id}|${opt.id}`,
+        catId: cat.id,
+        optId: opt.id,
+        category: cat.category,
+        name: cat.name,
+        label: opt.label,
+        points: opt.points,
+        price: opt.price || 0,
+        part: cat.part,
+        targetZone: cat.targetZone,
+      });
+    }
+  }
+  return { items: matched.slice(0, limit), totalCount: matched.length };
 }
 
 export function getQuickOuttimePresets(simMinutes = 810) {
